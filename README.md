@@ -61,10 +61,11 @@ Omit `champion` for the existing overall stats. Riot may not expose completed AR
   ranks each linked person once in the configured tracking server. Standings
   and the minimum-game requirement combine the samples from their active NA
   accounts, with each contributing Riot ID and sample count shown under the row.
-  Unlinked accounts rank individually. It loads up to **10 active accounts**
-  (not paused or archived) using a fixed time window. If a lookup fails or times
-  out, the card labels the missing accounts and offers **Retry missing accounts**
-  to its requester for one hour. Successful results are preserved on retry.
+  Unlinked accounts rank individually. The roster supports **100 active accounts**
+  (not paused or archived). It loads up to ten at a time using a fixed time window.
+  Use **Load more accounts** to bring in the next batch; standings are provisional
+  until all accounts load. **Retry missing accounts** retries failures without
+  reloading successes. The requester can page through long standings for one hour.
 - Metrics: win rate, KDA, CS/min, damage/min, average vision, hours played and
   games played. The default minimum is five sampled games; missing metrics do
   not qualify, and equal values share a rank.
@@ -96,8 +97,9 @@ accounts. The command honors `private:true` and your saved privacy default.
 
 TFT uses the same active roster and profile labels but does not change League
 standings, match history, alerts, or the 9–5 tracker. It only fetches ranks when
-requested and uses a short-lived TFT cache. Accounts whose data could not be
-loaded are shown separately from unranked accounts.
+requested and uses a short-lived TFT cache. Larger rosters use the same
+**Load more accounts** and pagination controls as the League leaderboard.
+Accounts whose data could not be loaded are shown separately from unranked accounts.
 
 Before using it in production, register or obtain a TFT-authorized key for
 this use case in the [Riot Developer Portal](https://developer.riotgames.com/docs/tft).
@@ -172,6 +174,8 @@ roster-wide report. It is available in the configured tracking server.
 - The existing one-minute Worker schedule posts a fresh **9–5 tracker** message
   to `DISCORD_ALERT_CHANNEL_ID` on its first run at/after 5 PM Eastern, including
   zero-game days. The bot authors it; no webhook or Codex heartbeat is involved.
+  The post shows the first 25 accounts and totals across the entire roster.
+  Use `/9-5 page:2` and subsequent pages for today's remaining accounts.
 - Delivery IDs, retry nonces and the schedule are stored separately in
   `bot_records`. Repeated checks do not repost an unchanged report. Late data
   edits its original message; the last seven posted dates are revisited in a
@@ -268,12 +272,22 @@ check fails without saving state; do not reset history to work around it.
 The original three-track state remains valid without conversion. Admin roster
 commands upgrade its validation version in place; no existing records are erased.
 Use `/track add/remove/list/pause/resume` in the configured alerts server with
-Manage Server or Administrator permission. Up to ten accounts may be active;
+Manage Server or Administrator permission. Up to **100 accounts** may be active;
 paused/archived records remain available for deduplication and grouped-message edits.
+Browse the full roster with `/track list page:2` and subsequent pages.
 Add/resume establish a fresh completed-match cutoff and do not replay older games.
 The one-minute scheduler rotates unfinished work when its request budget is used;
-larger rosters or backlogs may take multiple ticks. Each tracker retains its own
-cursor. Existing live alerts finish even after pause/removal or an alert-mode change.
+at 100 accounts it takes many ticks to revisit everyone. One tick is not one full
+roster pass, so live alerts can arrive later or only be seen at completion.
+Each tracker retains its own cursor. Existing live alerts finish even after
+pause/removal or an alert-mode change.
+
+Large monitor snapshots use numbered pages in the same D1 `monitor_state` table.
+The manifest and pages publish atomically under the existing lease; missing pages
+fail closed. No manual migration or history pruning is required. Releases
+before this feature cannot read paged snapshots or a roster above ten; do not
+roll back to one after the state has expanded. Keep a verified D1 backup and use
+a fix-forward release if needed.
 
 Riot rate limits defer only the affected account/completed/live/rank check. Successful
 checks are saved after any required Discord deliveries succeed; failed completed
@@ -458,8 +472,10 @@ most games, best win rate (minimum five observed games), longest observed loss
 streak, and separate **Solo/Duo and Flex net LP changes**. Promotions and demotions
 are included in net ranked progress; Master/Grandmaster/Challenger use the same
 LP scale. Biggest-climber highlights require observations near both ends of the
-period; ties use roster order. Paused trackers are labeled; up to ten players
-are included. Games shared by tracked players count once per player.
+period; ties use roster order. Highlights include the full roster. The scheduled
+card shows the first ten accounts; use `/summary page:2` and subsequent pages to
+browse the current seven-day summary. Paused trackers are labeled. Games shared
+by tracked players count once per player.
 
 These summaries read existing D1 history and make **no Riot or OP.GG requests**.
 They do not reconstruct missing games or per-game LP. The match window uses game

@@ -29,7 +29,7 @@ import { nineToFiveCommand, nineToFiveStatus, runNineToFive } from "./nine-to-fi
 import { ACCOUNT_PROFILE_ACTIONS, PROFILE_EDIT_ACTIONS, accountLabel, escapeProfileText, normalizePlayerName, playerNameFor } from "./player-profiles.js";
 import { assertProfileGuild } from "./profile-accounts.js";
 import { lookupAccountLabel } from "./profile-display.js";
-import { assertTftAvailable, tftCommand } from "./tft.js";
+import { assertTftAvailable, resolveTftView, tftCommand, updateTftView } from "./tft.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const MAX_STATS_MATCHES = 30;
@@ -836,7 +836,12 @@ async function runDeferredCommand(interaction, env, context) {
 }
 
 async function runComponent(interaction, env, context) {
-  try { await editOriginalResponse(interaction, (String(interaction.data.custom_id).startsWith("social:") ? await updateSocial(interaction, env, context?.exports?.LeaderboardPlayer) : await updateLookup(interaction, env))); }
+  try {
+    const prefix = String(interaction.data.custom_id).split(":")[0];
+    const payload = prefix === "social" ? await updateSocial(interaction, env, context?.exports?.LeaderboardPlayer)
+      : prefix === "tft" ? await updateTftView(interaction, env) : await updateLookup(interaction, env);
+    await editOriginalResponse(interaction, payload);
+  }
   catch (error) {
     // A failed click must not replace a good public card with an error.
     const content = error instanceof UserFacingError ? error.message : "This card could not be updated. Try again shortly.";
@@ -927,6 +932,11 @@ export default {
 
     if ([3, 5].includes(interaction.type)) {
       try {
+        if (String(interaction.data.custom_id).startsWith("tft:") && interaction.type === 3) {
+          await resolveTftView(interaction, env);
+          context.waitUntil(runComponent(interaction, env, context));
+          return json({ type: 6 });
+        }
         if (String(interaction.data.custom_id).startsWith("social:") && interaction.type === 3) {
           await resolveSocial(interaction, env);
           context.waitUntil(runComponent(interaction, env, context));

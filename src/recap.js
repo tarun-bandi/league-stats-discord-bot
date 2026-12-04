@@ -6,6 +6,8 @@ import { UserFacingError } from "./errors.js";
 import { rankScore } from "./ranks.js";
 import { retryAt } from "./data-cache.js";
 import { accountLabel, playerNameFor } from "./player-profiles.js";
+import { optionsObject } from "./preferences.js";
+import { numberedPage } from "./roster-pages.js";
 
 const DAY = 86400_000, WEEK = 7 * DAY, HOUR = 3600_000;
 const QUEUES = { RANKED_SOLO_5x5: "Solo/Duo", RANKED_FLEX_SR: "Flex" };
@@ -40,8 +42,8 @@ export function weeklyLp(history, queue, start, end) {
     partial: Date.parse(first.at) > start + HOUR || Date.parse(last.at) < end - HOUR };
 }
 
-export function recapPayload(state, start, end) {
-  const players = trackerEntries(state).filter(({ tracker: t }) => !t.removed_at).slice(0, 10).map(({ tracker: t }) => {
+export function recapPayload(state, start, end, page = 1) {
+  const players = trackerEntries(state).filter(({ tracker: t }) => !t.removed_at).map(({ tracker: t }) => {
     const seen = new Set();
     const games = Object.values(t.reported_games).filter((g) => {
       const at = Date.parse(g.start_time);
@@ -65,8 +67,9 @@ export function recapPayload(state, start, end) {
     const climber = players.filter((p) => p.lp[queue].delta > 0 && !p.lp[queue].partial).sort((a, b) => b.lp[queue].delta - a.lp[queue].delta)[0];
     if (climber) highlights.push(`Biggest observed ${label} climber: **${climber.name} (${signed(climber.lp[queue].delta)} LP)**`);
   }
-  return featureMessage("", [{ title: "Weekly server summary", description: `${stamp(start)} → ${stamp(end)} (end exclusive)\n${highlights.join("\n") || "Not enough observed activity for weekly highlights yet."}`,
-    fields: players.map((p) => ({ name: `${p.name}${p.paused ? " (paused)" : ""}`, value: [
+  const { items, pages } = numberedPage(players, 10, page);
+  return featureMessage("", [{ title: "Weekly server summary", description: `${stamp(start)} → ${stamp(end)} (end exclusive)\n${highlights.join("\n") || "Not enough observed activity for weekly highlights yet."}${pages > 1 ? `\nPage ${page}/${pages} • Highlights use all ${players.length} accounts. Use /summary page:2 or another page for the current week.` : ""}`,
+    fields: items.map((p) => ({ name: `${p.name}${p.paused ? " (paused)" : ""}`, value: [
       p.games ? `${p.wins}W–${p.games - p.wins}L • ${(p.wins / p.games * 100).toFixed(1)}% • ${p.games} observed games` : "No completed games observed in this period.",
       ...Object.entries(QUEUES).map(([q, label]) => { const lp = p.lp[q]; return lp.delta === null ? `${label}: LP unavailable (${lp.reason})` : `${label}: **${signed(lp.delta)} LP**${lp.partial ? " (partial period)" : ""}\nObserved ${stamp(lp.first)} → ${stamp(lp.last)}`; }),
     ].join("\n") })), footer: { text: "Saved monitor observations only; pauses/outages can leave gaps. All modes; shared matches count per player. LP is net ranked progress, including promotions/demotions, not a per-game estimate. Ties use roster order." } }]);
@@ -74,7 +77,7 @@ export function recapPayload(state, start, end) {
 
 export async function summaryCommand(interaction, env, now = Date.now()) {
   assertRecapGuild(interaction, env);
-  return recapPayload(await readState(env.MONITOR_DB), now - WEEK, now);
+  return recapPayload(await readState(env.MONITOR_DB), now - WEEK, now, optionsObject(interaction).page);
 }
 
 export async function weeklyCommand(interaction, env, now = Date.now()) {

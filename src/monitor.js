@@ -10,8 +10,9 @@ import { rememberWorkdayGame } from "./workday.js";
 import { RiotRateLimitError } from "./errors.js";
 import { accountLabel, escapeProfileText, playerNameFor, validatePlayerProfiles } from "./player-profiles.js";
 import { readMonitorDelivery, prepareMonitorDelivery, saveMonitorDelivery, clearMonitorDelivery, monitorDeliveryStatus, renewMonitorDeliveryLease, monitorDeliveryNonce } from "./monitor-delivery.js";
+import { MONITOR_STATE_KEY as STATE_KEY, cloneMonitorSnapshot, readMonitorSnapshot, writeMonitorSnapshot } from "./monitor-snapshot.js";
 
-const STATE_KEY = "league-game-monitor";
+export const ACTIVE_TRACKER_LIMIT = 100;
 const DISCORD_API = "https://discord.com/api/v10";
 const EASTERN_TIME_ZONE = "America/New_York";
 const EMPTY_MENTIONS = { parse: [] };
@@ -86,7 +87,7 @@ export function validateMonitorState(state) {
     validateTracker(tracker, stateKey);
     if (tracker.monitor_paused !== undefined && typeof tracker.monitor_paused !== "boolean") throw new Error("Invalid tracker pause flag");
   }
-  if (entries.filter(({ tracker }) => !tracker.removed_at && !tracker.monitor_paused).length > 10) throw new Error("At most 10 accounts may be actively tracked");
+  if (entries.filter(({ tracker }) => !tracker.removed_at && !tracker.monitor_paused).length > ACTIVE_TRACKER_LIMIT) throw new Error(`At most ${ACTIVE_TRACKER_LIMIT} accounts may be actively tracked`);
   validatePlayerProfiles(state, entries.map(({ tracker }) => tracker));
   return state;
 }
@@ -763,27 +764,11 @@ export async function releaseLease(db, owner) {
 }
 
 export async function readState(db) {
-  const row = await db
-    .prepare("SELECT state_json FROM monitor_state WHERE state_key = ?1")
-    .bind(STATE_KEY)
-    .first();
-  if (!row?.state_json) throw new Error("Cloudflare monitor state is missing");
-  let state;
-  try {
-    state = JSON.parse(row.state_json);
-  } catch {
-    throw new Error("Cloudflare monitor state is corrupt");
-  }
-  return validateMonitorState(state);
+  return validateMonitorState(await readMonitorSnapshot(db));
 }
 
 export async function saveState(db, owner, state, detectionIso) {
-  const result = await db
-    .prepare(
-      "UPDATE monitor_state SET state_json = ?1, lease_until = 0, lease_owner = NULL, updated_at = ?2 WHERE state_key = ?3 AND lease_owner = ?4",
-    )
-    .bind(JSON.stringify(state), detectionIso, STATE_KEY, owner)
-    .run();
+  const result = await writeMonitorSnapshot(db, owner, state, detectionIso);
   if (Number(result.meta?.changes ?? 0) !== 1) {
     throw new Error("Cloudflare monitor state lease was lost before save");
   }
@@ -828,8 +813,7 @@ export async function recoverMonitorDelivery(db, owner, state) {
   }
   // Checkpoint before observing more games or replacing the receipt. Retain the
   // lease and last_check_at: restoring a send is not a successful source check.
-  const result = await db.prepare("UPDATE monitor_state SET state_json=?1, updated_at=?2 WHERE state_key=?3 AND lease_owner=?4 AND lease_until>?5")
-    .bind(JSON.stringify(state), new Date().toISOString(), STATE_KEY, owner, Date.now()).run();
+  const result = await writeMonitorSnapshot(db, owner, state, new Date().toISOString(), { checkpoint: true });
   if (result.meta?.changes !== 1) throw new Error("Monitor delivery recovery lost its lease");
   await clearMonitorDelivery(db, owner, delivery.nonce);
 }
@@ -1026,7 +1010,7 @@ export async function runLeagueMonitor(env, options = {}) {
   let previous;
   try {
     previous = await readState(env.MONITOR_DB);
-    const state = structuredClone(previous);
+    const state = cloneMonitorSnapshot(previous);
     await recoverMonitorDelivery(env.MONITOR_DB, owner, state);
     const keyFingerprint = await riotKeyFingerprint(env.RIOT_API_KEY);
     const keyChanged = state.riot_key_fingerprint !== keyFingerprint;
@@ -1042,10 +1026,13 @@ export async function runLeagueMonitor(env, options = {}) {
     for (let step = 0; step < entries.length; step++) {
       const index = (start + step) % entries.length;
       const { stateKey, tracker: saved } = entries[index];
-      const tracker = structuredClone(saved);
       // The legacy top-level tracker shares an object with the roster. Never
-      // replace its additional_summoners map while committing its own fields.
-      delete tracker.additional_summoners;
+      // clone or replace its additional_summoners map while observing it.
+      let tracker;
+      if (saved === state) {
+        const { additional_summoners, ...rootTracker } = saved;
+        tracker = structuredClone(rootTracker);
+      } else tracker = structuredClone(saved);
       state.monitor_next_index = index;
       let observed;
       try { observed = await observeTracker(env, tracker, stateKey, detectionMs, names, keyFingerprint, keyChanged, state.alert_mode); }

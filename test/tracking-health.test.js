@@ -77,11 +77,11 @@ test("tracking lease conflicts and Riot failures leave authoritative state uncha
   assert.deepEqual(await readState(db), state);
 });
 
-test("dynamic roster retains legacy validation and enforces 10 active accounts", () => {
+test("dynamic roster retains legacy validation and enforces 100 active accounts", () => {
   assert.throws(() => validateMonitorState({ ...tracker(), additional_summoners: {} }), /Expected 3/);
-  const state = { ...tracker(), roster_version: 2, additional_summoners: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [i, tracker(`Player${i}`)])) };
+  const state = { ...tracker(), roster_version: 2, additional_summoners: Object.fromEntries(Array.from({ length: 99 }, (_, i) => [i, tracker(`Player${i}`)])) };
   assert.doesNotThrow(() => validateMonitorState(state));
-  state.additional_summoners.extra = tracker("Extra"); assert.throws(() => validateMonitorState(state), /At most 10/);
+  state.additional_summoners.extra = tracker("Extra"); assert.throws(() => validateMonitorState(state), /At most 100/);
   state.additional_summoners.extra.monitor_paused = true; assert.doesNotThrow(() => validateMonitorState(state));
 });
 

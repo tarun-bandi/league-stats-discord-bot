@@ -4,10 +4,12 @@ import { parseRiotId } from "./index.js";
 import { featureMessage } from "./features.js";
 import { readState, trackerEntries } from "./monitor.js";
 import { accountLabel, escapeProfileText, playerNameFor } from "./player-profiles.js";
-import { optionsObject } from "./preferences.js";
+import { optionsObject, userId } from "./preferences.js";
 import { rankLabel, rankScore } from "./ranks.js";
 import { lineFields } from "./social.js";
 import { TFT_QUEUES } from "./commands.js";
+import { nextRosterBatch, paginateFields, ROSTER_ACTIONS, rosterControls } from "./roster-pages.js";
+import { leaseRecord, readRecord, releaseRecord, writeRecord } from "./store.js";
 
 const ACCOUNT_HOST = "https://americas.api.riotgames.com";
 const RANK_HOST = "https://na1.api.riotgames.com";
@@ -67,7 +69,10 @@ async function loadRank(env, riotId, queueType, deadline) {
   return { riotId: canonicalId, puuid: account.puuid, rank: rank ?? null };
 }
 
-function renderTftLeaderboard(loaded, failures, queue) {
+function renderTftLeaderboard(view) {
+  const { loaded, failures, roster } = view;
+  const queue = TFT_QUEUES[view.queue];
+  const pending = roster.length - loaded.length;
   const grouped = new Map(), seen = new Set();
   for (const account of loaded) {
     if (seen.has(account.puuid)) continue;
@@ -89,47 +94,95 @@ function renderTftLeaderboard(loaded, failures, queue) {
     const position = ranked.findIndex((other) => sortRank(other.bestRank, player.bestRank) === 0) + 1;
     return [`**${position}. ${escapeProfileText(player.name)}** — ${rankLabel(player.bestRank)}`, ...accounts(player)];
   });
-  return featureMessage("", [{
-    title: `TFT leaderboard — ${queue.label}${failures.length ? " (incomplete)" : ""}`,
-    description: `NA • ${loaded.length}/${loaded.length + failures.length} accounts loaded\nEach linked person is ranked by their highest official TFT rank. LP stays separate per account.`,
-    fields: [
+  const { fields, page, pages } = paginateFields([
       ...lineFields("Standings", rankedLines.length ? rankedLines : ["No ranked accounts found in this queue."]),
       ...lineFields("Unranked", players.filter((p) => !p.bestRank).flatMap((p) => [escapeProfileText(p.name), ...accounts(p)])),
       ...lineFields("Could not load", failures.map(({ riotId, playerName, error }) => `${escapeProfileText(accountLabel(riotId, playerName))}: ${error}`)),
-    ],
-    footer: { text: "Official Riot TFT ranks • Active tracked NA accounts • No League matches or LP included" },
+  ], view.page);
+  view.page = page;
+  const payload = featureMessage("", [{
+    title: `TFT leaderboard — ${queue.label}${pending ? " (incomplete)" : ""}`,
+    description: `NA • ${loaded.length}/${roster.length} accounts loaded\nEach linked person is ranked by their highest official TFT rank. LP stays separate per account.${pending ? "\nStandings are provisional until all accounts load." : ""}`,
+    fields,
+    footer: { text: `Official Riot TFT ranks • Active tracked NA accounts • No League matches or LP included${pages > 1 ? ` • Page ${page + 1}/${pages}` : ""}` },
   }]);
+  payload.components = rosterControls("tft", view, page, pages, pending);
+  return payload;
 }
 
 export async function tftCommand(interaction, env) {
   assertTftAvailable(interaction, env);
   if (interaction.data.options?.[0]?.name !== "leaderboard") throw new UserFacingError("Use /tft leaderboard.");
   const options = optionsObject(interaction);
-  const queue = TFT_QUEUES[options.queue ?? "solo"];
+  const queueKey = options.queue ?? "solo", queue = TFT_QUEUES[queueKey];
   if (!queue?.queueType) throw new UserFacingError("Choose Ranked or Double Up.");
   const state = await readState(env.MONITOR_DB);
-  const roster = [...new Map(trackerEntries(state).filter(({ tracker }) => !tracker.monitor_paused && !tracker.removed_at)
+  const accounts = [...new Map(trackerEntries(state).filter(({ tracker }) => !tracker.monitor_paused && !tracker.removed_at)
     .map(({ tracker }) => [tracker.summoner.riot_id.toLowerCase(), {
       riotId: tracker.summoner.riot_id, profileId: tracker.player_profile_id, playerName: playerNameFor(state, tracker),
     }])).values()];
-  if (!roster.length) throw new UserFacingError("No active tracked NA accounts. An admin can add accounts with /track.");
+  if (!accounts.length) throw new UserFacingError("No active tracked NA accounts. An admin can add accounts with /track.");
+  const view = { id: crypto.randomUUID(), owner: userId(interaction), guild: interaction.guild_id, channel: interaction.channel_id,
+    queue: queueKey, roster: accounts.map((a) => a.riotId), accounts, loaded: [], attempted: [], failures: [], expires: Date.now() + 3600_000 };
+  await loadTftBatch(view, env);
+  const payload = renderTftLeaderboard(view);
+  if (payload.components.length) await writeRecord(env.MONITOR_DB, `tft:${view.id}`, view, view.expires);
+  return payload;
+}
+
+async function loadTftBatch(view, env) {
+  const queue = TFT_QUEUES[view.queue];
+  const byId = new Map(view.accounts.map((entry) => [entry.riotId, entry]));
+  const loaded = new Map(view.loaded.map((entry) => [entry.requested, entry]));
+  const failed = new Map(view.failures.map((entry) => [entry.riotId, entry]));
+  const attempted = new Set(view.attempted);
+  const pending = nextRosterBatch(view.roster, loaded, view.attempted);
   const deadline = Date.now() + LOOKUP_BUDGET;
-  const loaded = [], failures = [];
   let limited = false;
-  // Up to two accounts at a time. Twenty external reads at most, and no cron.
-  for (let i = 0; i < roster.length; i += 2) {
-    const batch = roster.slice(i, i + 2);
+  // Up to two accounts at a time and ten per click. No background polling.
+  for (let i = 0; i < pending.length; i += 2) {
+    const batch = pending.slice(i, i + 2).map((id) => byId.get(id));
     const results = await Promise.allSettled(batch.map((entry) => loadRank(env, entry.riotId, queue.queueType, deadline)));
     for (const [index, result] of results.entries()) {
-      const entry = batch[index];
-      if (result.status === "fulfilled") loaded.push({ ...entry, ...result.value });
-      else {
+      const entry = batch[index], id = entry.riotId;
+      attempted.delete(id); attempted.add(id);
+      if (result.status === "fulfilled") {
+        loaded.set(id, { ...entry, ...result.value, requested: id });
+        failed.delete(id);
+      } else {
         if (result.reason instanceof TftCredentialError) throw result.reason;
         if (result.reason instanceof RiotRateLimitError) limited = true;
-        failures.push({ ...entry, error: result.reason instanceof UserFacingError ? result.reason.message : "TFT lookup unavailable." });
+        failed.set(id, { ...entry, error: result.reason instanceof UserFacingError ? result.reason.message : "TFT lookup unavailable." });
       }
     }
   }
-  if (!loaded.length) throw new UserFacingError(limited ? "Riot is rate-limiting TFT requests. Try again shortly." : "No TFT ranks could be loaded from Riot. Try again shortly.");
-  return renderTftLeaderboard(loaded, failures, queue);
+  if (!loaded.size && (limited || attempted.size >= view.roster.length)) throw new UserFacingError(limited ? "Riot is rate-limiting TFT requests. Try again shortly." : "No TFT ranks could be loaded from Riot. Try again shortly.");
+  view.loaded = [...loaded.values()];
+  view.failures = [...failed.values()];
+  view.attempted = [...attempted];
+}
+
+export async function resolveTftView(interaction, env) {
+  assertTftAvailable(interaction, env);
+  const [prefix, id, action, extra] = String(interaction.data.custom_id).split(":");
+  if (prefix !== "tft" || !/^[0-9a-f-]{36}$/.test(id ?? "") || !ROSTER_ACTIONS.includes(action) || extra) throw new UserFacingError("Unsupported TFT leaderboard control.");
+  const key = `tft:${id}`;
+  const view = await readRecord(env.MONITOR_DB, key);
+  if (!view) throw new UserFacingError("This TFT leaderboard expired. Run /tft leaderboard again.");
+  if (view.owner !== userId(interaction) || view.guild !== interaction.guild_id || view.channel !== interaction.channel_id) throw new UserFacingError("Only the requester can update this TFT leaderboard.");
+  return { key, view, action };
+}
+
+export async function updateTftView(interaction, env) {
+  const { key } = await resolveTftView(interaction, env);
+  const owner = crypto.randomUUID();
+  if (!await leaseRecord(env.MONITOR_DB, key, owner)) throw new UserFacingError("This TFT leaderboard is already updating.");
+  try {
+    const { view, action } = await resolveTftView(interaction, env);
+    if (action === "next") await loadTftBatch(view, env);
+    else view.page = (view.page ?? 0) + (action === "nextpage" ? 1 : -1);
+    const payload = renderTftLeaderboard(view);
+    await writeRecord(env.MONITOR_DB, key, view, view.expires);
+    return payload;
+  } finally { await releaseRecord(env.MONITOR_DB, key, owner); }
 }

@@ -1,4 +1,4 @@
-import { acquireLease, releaseLease, readState, saveState, trackerEntries, validateMonitorState, resolveTrackedAccount } from "./monitor.js";
+import { ACTIVE_TRACKER_LIMIT, acquireLease, releaseLease, readState, saveState, trackerEntries, validateMonitorState, resolveTrackedAccount } from "./monitor.js";
 import { optionsObject } from "./preferences.js";
 import { parseRiotId, UserFacingError } from "./index.js";
 import { accountLabel, escapeProfileText, playerNameFor } from "./player-profiles.js";
@@ -45,13 +45,22 @@ export async function trackingCommand(interaction, env) {
   assertMonitorAdmin(interaction, env);
   const action = interaction.data.options?.[0]?.name;
   const options = optionsObject(interaction);
+  if (action === "list") {
+    const state = await readState(env.MONITOR_DB);
+    const entries = trackerEntries(state);
+    const active = entries.filter(({ tracker }) => !tracker.monitor_paused && !tracker.removed_at).length;
+    const page = options.page ?? 1, pages = Math.max(1, Math.ceil(entries.length / 10));
+    if (!Number.isInteger(page) || page < 1 || page > pages) throw new UserFacingError(`Choose a roster page from 1 to ${pages}.`);
+    const lines = entries.slice((page - 1) * 10, page * 10).map(({ tracker }) =>
+      `${escapeProfileText(accountLabel(tracker.summoner.riot_id, playerNameFor(state, tracker))).slice(0, 160)} — ${tracker.removed_at ? "archived" : tracker.monitor_paused ? "paused" : "active"}`);
+    return `Tracking roster — page ${page}/${pages} (${active}/${ACTIVE_TRACKER_LIMIT} active; ${entries.length} saved)\n${lines.join("\n")}\nAlerts: ${state.alert_mode === "completed" ? "completed only" : "live + completed"}. Archived history is retained.`;
+  }
   const owner = crypto.randomUUID();
   const now = new Date().toISOString();
   if (!await acquireLease(env.MONITOR_DB, Date.now(), owner)) throw new UserFacingError("The monitor is checking games. Try again in a few seconds.");
   try {
     const state = await readState(env.MONITOR_DB);
     const entries = trackerEntries(state);
-    if (action === "list") return `Tracking roster (${entries.length} saved; up to 10 active):\n${entries.slice(0, 10).map(({ tracker }) => `${escapeProfileText(accountLabel(tracker.summoner.riot_id, playerNameFor(state, tracker)))} — ${tracker.removed_at ? "archived" : tracker.monitor_paused ? "paused" : "active"}`).join("\n")}\n${entries.length > 10 ? "Showing the first 10 saved accounts. Use /profile accounts to browse the full roster.\n" : ""}Alerts: ${state.alert_mode === "completed" ? "completed only" : "live + completed"}. Archived history is retained.`;
     state.roster_version = 2;
     let result;
     if (action === "alerts") {
@@ -65,7 +74,7 @@ export async function trackingCommand(interaction, env) {
     } else {
       const riotId = parseRiotId(options.summoner);
       let entry = entries.find(({ tracker }) => normalize(tracker.summoner.riot_id) === normalize(riotId.display));
-      if (["add", "resume"].includes(action) && (!entry || entry.tracker.monitor_paused || entry.tracker.removed_at) && entries.filter(({ tracker }) => !tracker.monitor_paused && !tracker.removed_at).length >= 10) throw new UserFacingError("Ten accounts are already active. Pause or archive one before enabling another.");
+      if (["add", "resume"].includes(action) && (!entry || entry.tracker.monitor_paused || entry.tracker.removed_at) && entries.filter(({ tracker }) => !tracker.monitor_paused && !tracker.removed_at).length >= ACTIVE_TRACKER_LIMIT) throw new UserFacingError(`${ACTIVE_TRACKER_LIMIT} accounts are already active. Pause or archive one before enabling another.`);
       if (action === "add") {
         const account = await riot(env, `https://americas.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(riotId.gameName)}/${encodeURIComponent(riotId.tagLine)}`);
         if (!account.puuid || !account.gameName || !account.tagLine) throw new Error("Incomplete Riot identity");

@@ -6,6 +6,7 @@ import { optionsObject } from "./preferences.js";
 import { UserFacingError } from "./errors.js";
 import { retryAt } from "./data-cache.js";
 import { accountLabel, playerNameFor } from "./player-profiles.js";
+import { numberedPage } from "./roster-pages.js";
 
 const JOB_KEY = "nine-to-five:schedule";
 const dayKey = (date) => `nine-to-five:day:${date}`;
@@ -27,12 +28,13 @@ export function workdayRows(state, date, now, savedRoster = []) {
   }).filter((row) => row.include).sort((a, b) => b.count - a.count || a.riotId.localeCompare(b.riotId));
 }
 
-export function workdayPayload(rows, date, now) {
+export function workdayPayload(rows, date, now, page = 1) {
   const { start, end } = workdayWindow(date);
   const label = now < start ? "Window has not started" : now < end ? "So far today" : "Daily report";
   const total = rows.reduce((sum, row) => sum + row.count, 0);
-  const lines = rows.slice(0, 25).map((row) => `**${escape(accountLabel(row.riotId, row.playerName))}** — **${row.count}** ${row.count === 1 ? "game" : "games"}${row.partial ? " · partial tracking" : ""}`);
-  if (rows.length > 25) lines.push(`Plus ${rows.length - 25} other past trackers; included in the total.`);
+  const { items, pages } = numberedPage(rows, 25, page);
+  const lines = items.map((row) => `**${escape(accountLabel(row.riotId, row.playerName))}** — **${row.count}** ${row.count === 1 ? "game" : "games"}${row.partial ? " · partial tracking" : ""}`);
+  if (pages > 1) lines.push(`Page ${page}/${pages} • ${rows.length} accounts included in the total. Use /9-5 page:2 or another page for today's counts.`);
   const notes = [
     "Counts games **starting at 9:00 AM through 4:59:59 PM** in America/New_York. All modes; live games count once.",
     "Uses monitored games since enrollment. Late data updates this report; unavailable Riot games cannot be counted.",
@@ -59,7 +61,7 @@ export async function nineToFiveCommand(interaction, env, now = Date.now()) {
     rows = rows.filter((row) => row.riotId.toLowerCase() === String(options.summoner).trim().toLowerCase());
     if (!rows.length) throw new UserFacingError("That summoner is not in today's tracking roster. Choose a tracked account or omit summoner for everyone.");
   }
-  return workdayPayload(rows, date, now);
+  return workdayPayload(rows, date, now, options.page);
 }
 
 export async function nineToFiveStatus(env) {

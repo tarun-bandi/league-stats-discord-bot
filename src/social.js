@@ -10,6 +10,7 @@ import { queueName, modeNote } from "./league.js";
 import { accountLabel, escapeProfileText, playerNameFor } from "./player-profiles.js";
 import { readProfileDisplayState } from "./profile-display.js";
 import { leaderboardSample, groupLeaderboardRows } from "./leaderboard-sample.js";
+import { nextRosterBatch, paginateFields, ROSTER_ACTIONS, rosterControls } from "./roster-pages.js";
 
 const TTL = 3600_000;
 const asInteraction = (query) => ({ data: { options: Object.entries(query).map(([name, value]) => ({ name, value })) } });
@@ -81,16 +82,20 @@ export function renderLeaderboard(view, state = null) {
     ? p.accounts.map((account) => `↳ ${escapeProfileText(riotId(account))} (${account.games}g)`)
     : [];
   const fallback = view.players.filter((p) => p.source === "opgg");
-  const payload = featureMessage("", [{ title: `Tracked roster — ${label}${pending ? " (incomplete)" : ""}`,
-    description: `${context(view)}\nNA • ${view.players.length}/${view.roster.length} accounts loaded • Minimum ${view.query.min_games} sampled games per entry\nLinked accounts rank together; unlinked accounts rank separately.${pending ? "\nSome account lookups failed or timed out; combined totals may be incomplete." : ""}\n${modeNote(view.query.mode) || ""}`,
-    fields: [
+  const { fields, page, pages } = paginateFields([
       ...lineFields(pending ? "Provisional standings" : "Standings", ranked.length ? ranked.flatMap((p) => [`**${p.position}. ${display(p)}** — ${format(metric, p[metric])} • ${p.wins}W–${p.losses}L (${p.games}g${p.capped ? ", capped" : ""})`, ...accounts(p)]) : ["No qualifying entries loaded."]),
       ...lineFields("Data sources", fallback.map((p) => `${display(p)}: ${sourceNote(p)}`)),
       ...lineFields("Could not load", (view.failures ?? []).map(({ summoner, error }) => `${escapeProfileText(accountLabel(summoner, rosterNames.get(summoner)))}: ${error}`)),
       ...lineFields("Not qualified", excluded.flatMap((p) => [`${display(p)}: ${p.games} games${!Number.isFinite(p[metric]) ? "; metric unavailable" : ""}`, ...accounts(p)])),
-    ], footer: { text: `Riot: newest 30 games per account. Ties share a rank.${fallback.length ? " OP.GG: limited public sample shown separately (account identity unverified)." : ""}` },
+  ], view.page);
+  view.page = page;
+  const hasMore = view.attempted && view.roster.some((id) => !view.attempted.includes(id));
+  const notice = hasMore ? "Load more accounts to complete the standings." : "Some account lookups failed or timed out; combined totals may be incomplete.";
+  const payload = featureMessage("", [{ title: `Tracked roster — ${label}${pending ? " (incomplete)" : ""}`,
+    description: `${context(view)}\nNA • ${view.players.length}/${view.roster.length} accounts loaded • Minimum ${view.query.min_games} sampled games per entry\nLinked accounts rank together; unlinked accounts rank separately.${pending ? `\n${notice}` : ""}\n${modeNote(view.query.mode) || ""}`,
+    fields, footer: { text: `Riot: newest 30 games per account. Ties share a rank.${fallback.length ? " OP.GG: limited public sample shown separately (account identity unverified)." : ""}${pages > 1 ? ` • Page ${page + 1}/${pages}` : ""}` },
   }]);
-  payload.components = pending ? [{ type: 1, components: [{ type: 2, style: 1, label: "Retry missing accounts", custom_id: `social:${view.id}:next` }] }] : [];
+  payload.components = rosterControls("social", view, page, pages, pending);
   return payload;
 }
 
@@ -127,13 +132,14 @@ export async function createSocial(interaction, env, playerService) {
   const view = { id: crypto.randomUUID(), owner: userId(interaction), guild: interaction.guild_id, channel: interaction.channel_id,
     query: { days: query.days, mode: query.mode, region: "na", metric: query.metric, min_games: query.min_games }, ...window, roster, players: [], expires: Date.now() + TTL };
   await loadRoster(view, playerService);
+  const payload = renderLeaderboard(view, state);
   await writeRecord(env.MONITOR_DB, `social:${view.id}`, view, view.expires);
-  return renderLeaderboard(view, state);
+  return payload;
 }
 
 export async function resolveSocial(interaction, env) {
   const [prefix, id, action, extra] = String(interaction.data.custom_id).split(":");
-  if (prefix !== "social" || !/^[0-9a-f-]{36}$/.test(id) || action !== "next" || extra) throw new UserFacingError("Unsupported leaderboard control.");
+  if (prefix !== "social" || !/^[0-9a-f-]{36}$/.test(id) || !ROSTER_ACTIONS.includes(action) || extra) throw new UserFacingError("Unsupported leaderboard control.");
   const view = await readRecord(env.MONITOR_DB, `social:${id}`);
   if (!view) throw new UserFacingError("This leaderboard expired after an hour. Run /leaderboard again.");
   if (view.owner !== userId(interaction) || view.guild !== interaction.guild_id || view.channel !== interaction.channel_id) throw new UserFacingError("Only the requester can load this leaderboard. Run /leaderboard for your own card.");
@@ -146,9 +152,12 @@ export async function updateSocial(interaction, env, playerService) {
   if (!await leaseRecord(env.MONITOR_DB, key, owner)) throw new UserFacingError("This leaderboard is already updating. Try again shortly.");
   try {
     const view = await resolveSocial(interaction, env);
-    await loadRoster(view, playerService);
+    const action = interaction.data.custom_id.split(":")[2];
+    if (action === "next") await loadRoster(view, playerService);
+    else view.page = (view.page ?? 0) + (action === "nextpage" ? 1 : -1);
+    const payload = renderLeaderboard(view, await readProfileDisplayState(env, view.guild));
     await writeRecord(env.MONITOR_DB, key, view, view.expires);
-    return renderLeaderboard(view, await readProfileDisplayState(env, view.guild));
+    return payload;
   } finally { await releaseRecord(env.MONITOR_DB, key, owner); }
 }
 
@@ -158,7 +167,8 @@ export async function updateSocial(interaction, env, playerService) {
 export async function loadRoster(view, playerService, timeoutMs = 24000) {
   if (!playerService?.load) throw new UserFacingError("Leaderboard loading is temporarily unavailable. Try again shortly.");
   const completed = new Map(view.players.map((p) => [p.summoner ?? p.name, p]));
-  const pending = view.roster.filter((id) => !completed.has(id));
+  const attempted = new Set(view.attempted ?? [...completed.keys(), ...(view.failures ?? []).map((failure) => failure.summoner)]);
+  const pending = nextRosterBatch(view.roster, completed, [...attempted]);
   const results = new Map();
   const deadline = Date.now() + timeoutMs;
   let next = 0;
@@ -184,5 +194,13 @@ export async function loadRoster(view, playerService, timeoutMs = 24000) {
   }
   await Promise.all([consume(), consume()]);
   view.players = view.roster.flatMap((id) => completed.has(id) ? [completed.get(id)] : results.get(id)?.player ? [results.get(id).player] : []);
-  view.failures = pending.filter((id) => !results.get(id)?.player).map((summoner) => ({ summoner, error: results.get(summoner)?.error || "Please retry." }));
+  const nextFailures = new Map((view.failures ?? []).map((failure) => [failure.summoner, failure]));
+  for (const summoner of pending) {
+    attempted.delete(summoner);
+    attempted.add(summoner);
+    if (results.get(summoner)?.player) nextFailures.delete(summoner);
+    else nextFailures.set(summoner, { summoner, error: results.get(summoner)?.error || "Please retry." });
+  }
+  view.failures = [...nextFailures.values()];
+  view.attempted = [...attempted];
 }

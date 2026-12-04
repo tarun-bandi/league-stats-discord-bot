@@ -46,6 +46,7 @@ const modeOption = {
 };
 
 const privateOption = { name: "private", description: "Show the response only to you", type: 5, required: false };
+const pageOption = { name: "page", description: "Results page (default 1)", type: 4, min_value: 1 };
 const requiredSummoner = { ...riotIdOption, required: true };
 const playerNameOption = { name: "name", description: "Player display name (shared across main and smurf accounts)", type: 3, min_length: 1, max_length: 32, autocomplete: true };
 const trackerCommand = (name, description) => ({ name, description, type: 1, options: [requiredSummoner] });
@@ -75,7 +76,7 @@ export const COMMANDS = [
     { name: "queue", description: "Ranked queue (default both)", type: 3, choices: [{ name: "Both", value: "both" }, { name: "Solo/Duo", value: "solo" }, { name: "Flex", value: "flex" }] },
     privateOption,
   ] },
-  { name: "summary", type: 1, description: "Last seven days of tracked games, highlights and observed LP gains", dm_permission: false, options: [privateOption] },
+  { name: "summary", type: 1, description: "Last seven days of tracked games, highlights and observed LP gains", dm_permission: false, options: [privateOption, pageOption] },
   { name: "weekly", type: 1, description: "Configure Monday 16:00 UTC server recaps", dm_permission: false, default_member_permissions: "32", options: [
     { name: "enable", type: 1, description: "Post weekly recaps in this channel starting next Monday at 16:00 UTC" },
     { name: "disable", type: 1, description: "Stop automatic weekly recaps" },
@@ -161,7 +162,7 @@ export const COMMANDS = [
   },
   {
     name: "9-5", type: 1, description: "Games started today between 9 AM and 5 PM Eastern; defaults to the tracked roster",
-    dm_permission: false, options: [riotIdOption, privateOption],
+    dm_permission: false, options: [riotIdOption, privateOption, pageOption],
   },
   {
     name: "profile", type: 1, description: "Group player accounts or save your personal defaults", dm_permission: false,
@@ -189,7 +190,7 @@ export const COMMANDS = [
       trackerCommand("remove", "Archive a tracker while preserving its history"),
       trackerCommand("pause", "Pause new alerts; existing live alerts still finish"),
       trackerCommand("resume", "Resume from now without replaying paused games"),
-      { name: "list", description: "List active, paused and archived trackers", type: 1 },
+      { name: "list", description: "Browse active, paused and archived trackers", type: 1, options: [pageOption] },
       { name: "alerts", description: "Choose channel alert verbosity", type: 1, options: [
         { name: "mode", description: "Live and completed, or completed only", type: 3, required: true,
           choices: [{ name: "Live + completed", value: "all" }, { name: "Completed only", value: "completed" }] },

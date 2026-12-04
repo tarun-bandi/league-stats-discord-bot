@@ -5,12 +5,28 @@ export function testDb(state) {
   const sqlite = new DatabaseSync(":memory:");
   for (const migration of ["0001_monitor_state.sql", "0002_bot_records.sql"]) sqlite.exec(readFileSync(new URL(`../../migrations/${migration}`, import.meta.url), "utf8"));
   if (state) sqlite.prepare("INSERT INTO monitor_state(state_key,state_json,updated_at) VALUES(?,?,?)").run("league-game-monitor", JSON.stringify(state), new Date().toISOString());
-  return { sqlite, queries: 0, prepare(sql) {
+  return { sqlite, queries: 0, async batch(statements) {
+    this.queries++;
+    sqlite.exec("BEGIN");
+    try {
+      const results = statements.map((statement) => statement.execute());
+      sqlite.exec("COMMIT");
+      return results;
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  }, prepare(sql) {
     const db = this;
-    return { bind(...args) { return {
-      async first() { db.queries++; return sqlite.prepare(sql).get(...args) ?? null; },
-      async run() { db.queries++; const result = sqlite.prepare(sql).run(...args); return { meta: { changes: Number(result.changes) } }; },
-    }; } };
+    return { bind(...args) {
+      const execute = () => ({ meta: { changes: Number(sqlite.prepare(sql).run(...args).changes) } });
+      return {
+        execute,
+        async first() { db.queries++; return sqlite.prepare(sql).get(...args) ?? null; },
+        async all() { db.queries++; return { results: sqlite.prepare(sql).all(...args) }; },
+        async run() { db.queries++; return execute(); },
+      };
+    } };
   } };
 }
 
