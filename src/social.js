@@ -8,7 +8,8 @@ import { readRecord, writeRecord, leaseRecord, releaseRecord } from "./store.js"
 import { LEADERBOARD_METRICS } from "./commands.js";
 import { queueName, modeNote } from "./league.js";
 import { accountLabel, escapeProfileText, playerNameFor } from "./player-profiles.js";
-import { profileNameForPuuid, readProfileDisplayState } from "./profile-display.js";
+import { readProfileDisplayState } from "./profile-display.js";
+import { leaderboardSample, groupLeaderboardRows } from "./leaderboard-sample.js";
 
 const TTL = 3600_000;
 const asInteraction = (query) => ({ data: { options: Object.entries(query).map(([name, value]) => ({ name, value })) } });
@@ -36,6 +37,7 @@ async function riotPlayerStats(query, env, window, count) {
   const { rows, ...stats } = aggregateMatches(snapshot.matches, account.puuid, query.days);
   const riotId = `${account.gameName}#${account.tagLine}`;
   return { name: safeName(riotId), riotId, puuid: account.puuid, ...stats,
+    ...(query.metric ? { sample: leaderboardSample(rows) } : {}),
     hours: rows.reduce((sum, row) => sum + row.duration, 0) / 3600, capped: snapshot.more, accountId: `${query.region ?? "na"}:${parseRiotId(query.summoner).display.toLowerCase()}` };
 }
 
@@ -63,27 +65,32 @@ export function renderLeaderboard(view, state = null) {
   const metric = view.query.metric;
   const label = LEADERBOARD_METRICS.find(([, key]) => key === metric)[0];
   const pending = view.roster.length - view.players.length;
-  const ranked = rankPlayers(view.players, metric, view.query.min_games);
-  const excluded = view.players.filter((p) => p.games < view.query.min_games || !Number.isFinite(p[metric]));
-  // OP.GG results don't carry a verified PUUID. Don't attach a person's name
-  // to a potentially reused Riot ID. Failed lookups label the roster target only.
-  const displayPlayer = (p) => {
-    const riotId = p.riotId ?? (p.source === "opgg" ? p.summoner : null) ?? p.name;
-    const playerName = p.source === "opgg" ? null : profileNameForPuuid(state, p.puuid);
-    return escapeProfileText(accountLabel(riotId, playerName));
-  };
-  const rosterNames = new Map((state ? trackerEntries(state) : [])
-    .map(({ tracker }) => [tracker.summoner.riot_id, playerNameFor(state, tracker)]));
+  const profilesByPuuid = new Map(), rosterNames = new Map();
+  for (const { tracker } of state ? trackerEntries(state) : []) {
+    const name = playerNameFor(state, tracker);
+    if (!name) continue;
+    rosterNames.set(tracker.summoner.riot_id, name);
+    if (tracker.summoner.puuid) profilesByPuuid.set(tracker.summoner.puuid, { id: tracker.player_profile_id, name });
+  }
+  const entries = groupLeaderboardRows(view.players, profilesByPuuid);
+  const ranked = rankPlayers(entries, metric, view.query.min_games);
+  const excluded = entries.filter((p) => p.games < view.query.min_games || !Number.isFinite(p[metric]));
+  const riotId = (p) => p.riotId ?? (p.source === "opgg" ? p.summoner : null) ?? p.name;
+  const display = (p) => escapeProfileText(p.accounts?.length === 1 ? accountLabel(riotId(p.accounts[0]), p.name) : p.accounts ? p.name : riotId(p));
+  const accounts = (p) => p.accounts?.length > 1
+    ? p.accounts.map((account) => `↳ ${escapeProfileText(riotId(account))} (${account.games}g)`)
+    : [];
+  const fallback = view.players.filter((p) => p.source === "opgg");
   const payload = featureMessage("", [{ title: `Tracked roster — ${label}${pending ? " (incomplete)" : ""}`,
-    description: `${context(view)}\nNA • ${view.players.length}/${view.roster.length} players loaded • Minimum ${view.query.min_games} sampled games\n${pending ? "Some player lookups failed or timed out. Retry to complete the standings." : "Standings cover the active roster captured when this card was created."}\n${modeNote(view.query.mode) || ""}`,
+    description: `${context(view)}\nNA • ${view.players.length}/${view.roster.length} accounts loaded • Minimum ${view.query.min_games} sampled games per entry\nLinked accounts rank together; unlinked accounts rank separately.${pending ? "\nSome account lookups failed or timed out; combined totals may be incomplete." : ""}\n${modeNote(view.query.mode) || ""}`,
     fields: [
-      ...lineFields(pending ? "Provisional standings" : "Standings", ranked.length ? ranked.map((p) => `**${p.position}. ${displayPlayer(p)}** — ${format(metric, p[metric])} • ${p.wins}W–${p.losses}L (${p.games}g${p.capped ? ", capped" : ""})`) : ["No qualifying players loaded."]),
-      ...lineFields("Data sources", view.players.filter((p) => p.source === "opgg").map((p) => `${displayPlayer(p)}: ${sourceNote(p)}`)),
+      ...lineFields(pending ? "Provisional standings" : "Standings", ranked.length ? ranked.flatMap((p) => [`**${p.position}. ${display(p)}** — ${format(metric, p[metric])} • ${p.wins}W–${p.losses}L (${p.games}g${p.capped ? ", capped" : ""})`, ...accounts(p)]) : ["No qualifying entries loaded."]),
+      ...lineFields("Data sources", fallback.map((p) => `${display(p)}: ${sourceNote(p)}`)),
       ...lineFields("Could not load", (view.failures ?? []).map(({ summoner, error }) => `${escapeProfileText(accountLabel(summoner, rosterNames.get(summoner)))}: ${error}`)),
-      ...lineFields("Not qualified", excluded.map((p) => `${displayPlayer(p)}: ${p.games} games${!Number.isFinite(p[metric]) ? "; metric unavailable" : ""}`)),
-    ], footer: { text: "Riot: newest 30 games; OP.GG: limited public sample. Sources can differ in coverage; ties share a rank." },
+      ...lineFields("Not qualified", excluded.flatMap((p) => [`${display(p)}: ${p.games} games${!Number.isFinite(p[metric]) ? "; metric unavailable" : ""}`, ...accounts(p)])),
+    ], footer: { text: `Riot: newest 30 games per account. Ties share a rank.${fallback.length ? " OP.GG: limited public sample shown separately (account identity unverified)." : ""}` },
   }]);
-  payload.components = pending ? [{ type: 1, components: [{ type: 2, style: 1, label: "Retry missing players", custom_id: `social:${view.id}:next` }] }] : [];
+  payload.components = pending ? [{ type: 1, components: [{ type: 2, style: 1, label: "Retry missing accounts", custom_id: `social:${view.id}:next` }] }] : [];
   return payload;
 }
 

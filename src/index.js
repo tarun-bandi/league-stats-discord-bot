@@ -723,7 +723,7 @@ function helpResponse() {
           {
             name: "Commands",
             value:
-              "`/stats` — champion stats, period buttons and cached load-more\n`/leaderboard` — automatically rank up to 10 active tracked players\n`/compare` — two players, same period and mode\n`/summary` — weekly highlights and observed LP gains\n`/lpgraph` — rank and LP history charts\n`/weekly enable/disable/status` — Monday recap delivery\n`/recent` — paginated recent games\n`/session` — today's record, time played and observed LP\n`/9-5` — 9 AM–5 PM Eastern counts; daily report after 5 PM\n`/live` — current game\n`/profile set/show/clear` — your account, mode, region and privacy defaults\n`/track` — admin roster, alert mode and credential-notification owner\n`/ping` — bot health",
+              "`/stats` — champion stats, period buttons and cached load-more\n`/leaderboard` — rank linked accounts together by player\n`/compare` — two players, same period and mode\n`/summary` — weekly highlights and observed LP gains\n`/lpgraph` — rank and LP history charts\n`/weekly enable/disable/status` — Monday recap delivery\n`/recent` — paginated recent games\n`/session` — today's record, time played and observed LP\n`/9-5` — 9 AM–5 PM Eastern counts; daily report after 5 PM\n`/live` — current game\n`/profile set/show/clear` — your account, mode, region and privacy defaults\n`/track` — admin roster, alert mode and credential-notification owner\n`/ping` — bot health",
             inline: false,
           },
           {
@@ -734,7 +734,7 @@ function helpResponse() {
           },
           {
             name: "Player profiles (mains and smurfs)",
-            value: "`/profile link name:Alex summoner:MainAccount#NA1` — admin: label a tracked account; repeat for each smurf.\n`/profile accounts` — privately browse accounts by name.\n`/profile rename` and `/profile unlink` — admin: manage names without changing tracking. Stats stay per account; personal defaults are separate.",
+            value: "`/profile link name:Alex summoner:MainAccount#NA1` — admin: label a tracked account; repeat for each smurf.\n`/profile accounts` — privately browse accounts by name.\n`/profile rename` and `/profile unlink` — admin: manage names without changing tracking. The leaderboard combines linked accounts; individual stats and personal defaults stay separate.",
             inline: false,
           },
           {
