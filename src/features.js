@@ -13,7 +13,7 @@ const VIEW_TTL = 60 * 60_000;
 export const MAX_HISTORY = 300;
 const emptyMentions = { parse: [] };
 export const featureMessage = (content, embeds = []) => ({ content, embeds: embeds.map(brandedEmbed), allowed_mentions: emptyMentions });
-const viewInteraction = (view) => ({ data: { name: view.kind, options: Object.entries(view.query).map(([name, value]) => ({ name, value })) } });
+const viewInteraction = (view) => ({ guild_id: view.guild, data: { name: view.kind, options: Object.entries(view.query).map(([name, value]) => ({ name, value })) } });
 
 export function validateTimezone(timezone) {
   try { new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(); }

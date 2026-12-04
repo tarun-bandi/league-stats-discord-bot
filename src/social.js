@@ -7,6 +7,8 @@ import { readState, trackerEntries } from "./monitor.js";
 import { readRecord, writeRecord, leaseRecord, releaseRecord } from "./store.js";
 import { LEADERBOARD_METRICS } from "./commands.js";
 import { queueName, modeNote } from "./league.js";
+import { accountLabel, escapeProfileText, playerNameFor } from "./player-profiles.js";
+import { profileNameForPuuid, readProfileDisplayState } from "./profile-display.js";
 
 const TTL = 3600_000;
 const asInteraction = (query) => ({ data: { options: Object.entries(query).map(([name, value]) => ({ name, value })) } });
@@ -32,7 +34,8 @@ async function riotPlayerStats(query, env, window, count) {
   const snapshot = { startTime: window.startTime, endTime: window.endTime, account, matches: [], offset: 0 };
   await loadMoreMatches(interaction, env, snapshot, count);
   const { rows, ...stats } = aggregateMatches(snapshot.matches, account.puuid, query.days);
-  return { name: safeName(`${account.gameName}#${account.tagLine}`), puuid: account.puuid, ...stats,
+  const riotId = `${account.gameName}#${account.tagLine}`;
+  return { name: safeName(riotId), riotId, puuid: account.puuid, ...stats,
     hours: rows.reduce((sum, row) => sum + row.duration, 0) / 3600, capped: snapshot.more, accountId: `${query.region ?? "na"}:${parseRiotId(query.summoner).display.toLowerCase()}` };
 }
 
@@ -56,19 +59,28 @@ const lineFields = (name, lines) => {
   return fields;
 };
 
-export function renderLeaderboard(view) {
+export function renderLeaderboard(view, state = null) {
   const metric = view.query.metric;
   const label = LEADERBOARD_METRICS.find(([, key]) => key === metric)[0];
   const pending = view.roster.length - view.players.length;
   const ranked = rankPlayers(view.players, metric, view.query.min_games);
   const excluded = view.players.filter((p) => p.games < view.query.min_games || !Number.isFinite(p[metric]));
+  // OP.GG results don't carry a verified PUUID. Don't attach a person's name
+  // to a potentially reused Riot ID. Failed lookups label the roster target only.
+  const displayPlayer = (p) => {
+    const riotId = p.riotId ?? (p.source === "opgg" ? p.summoner : null) ?? p.name;
+    const playerName = p.source === "opgg" ? null : profileNameForPuuid(state, p.puuid);
+    return escapeProfileText(accountLabel(riotId, playerName));
+  };
+  const rosterNames = new Map((state ? trackerEntries(state) : [])
+    .map(({ tracker }) => [tracker.summoner.riot_id, playerNameFor(state, tracker)]));
   const payload = featureMessage("", [{ title: `Tracked roster — ${label}${pending ? " (incomplete)" : ""}`,
     description: `${context(view)}\nNA • ${view.players.length}/${view.roster.length} players loaded • Minimum ${view.query.min_games} sampled games\n${pending ? "Some player lookups failed or timed out. Retry to complete the standings." : "Standings cover the active roster captured when this card was created."}\n${modeNote(view.query.mode) || ""}`,
     fields: [
-      ...lineFields(pending ? "Provisional standings" : "Standings", ranked.length ? ranked.map((p) => `**${p.position}. ${p.name}** — ${format(metric, p[metric])} • ${p.wins}W–${p.losses}L (${p.games}g${p.capped ? ", capped" : ""})`) : ["No qualifying players loaded."]),
-      ...lineFields("Data sources", view.players.filter((p) => p.source === "opgg").map((p) => `${p.name}: ${sourceNote(p)}`)),
-      ...lineFields("Could not load", (view.failures ?? []).map((failure) => `${safeName(failure.summoner)}: ${failure.error}`)),
-      ...lineFields("Not qualified", excluded.map((p) => `${p.name}: ${p.games} games${!Number.isFinite(p[metric]) ? "; metric unavailable" : ""}`)),
+      ...lineFields(pending ? "Provisional standings" : "Standings", ranked.length ? ranked.map((p) => `**${p.position}. ${displayPlayer(p)}** — ${format(metric, p[metric])} • ${p.wins}W–${p.losses}L (${p.games}g${p.capped ? ", capped" : ""})`) : ["No qualifying players loaded."]),
+      ...lineFields("Data sources", view.players.filter((p) => p.source === "opgg").map((p) => `${displayPlayer(p)}: ${sourceNote(p)}`)),
+      ...lineFields("Could not load", (view.failures ?? []).map(({ summoner, error }) => `${escapeProfileText(accountLabel(summoner, rosterNames.get(summoner)))}: ${error}`)),
+      ...lineFields("Not qualified", excluded.map((p) => `${displayPlayer(p)}: ${p.games} games${!Number.isFinite(p[metric]) ? "; metric unavailable" : ""}`)),
     ], footer: { text: "Riot: newest 30 games; OP.GG: limited public sample. Sources can differ in coverage; ties share a rank." },
   }]);
   payload.components = pending ? [{ type: 1, components: [{ type: 2, style: 1, label: "Retry missing players", custom_id: `social:${view.id}:next` }] }] : [];
@@ -109,7 +121,7 @@ export async function createSocial(interaction, env, playerService) {
     query: { days: query.days, mode: query.mode, region: "na", metric: query.metric, min_games: query.min_games }, ...window, roster, players: [], expires: Date.now() + TTL };
   await loadRoster(view, playerService);
   await writeRecord(env.MONITOR_DB, `social:${view.id}`, view, view.expires);
-  return renderLeaderboard(view);
+  return renderLeaderboard(view, state);
 }
 
 export async function resolveSocial(interaction, env) {
@@ -129,7 +141,7 @@ export async function updateSocial(interaction, env, playerService) {
     const view = await resolveSocial(interaction, env);
     await loadRoster(view, playerService);
     await writeRecord(env.MONITOR_DB, key, view, view.expires);
-    return renderLeaderboard(view);
+    return renderLeaderboard(view, await readProfileDisplayState(env, view.guild));
   } finally { await releaseRecord(env.MONITOR_DB, key, owner); }
 }
 
