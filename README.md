@@ -60,12 +60,16 @@ Omit `champion` for the existing overall stats. Riot may not expose completed AR
 - `/leaderboard metric:Win rate days:7 mode:Ranked Solo/Duo min_games:5`
   ranks each linked person once in the configured tracking server. Standings
   and the minimum-game requirement combine the samples from their active NA
-  accounts, with each contributing Riot ID and sample count shown under the row.
+  accounts. The Discord scorecard shows the top standings as an image with a
+  short text summary. **Account breakdown** privately opens the full, paginated
+  standings and the contributing Riot IDs, sample counts and results; it does
+  not repeat any Riot lookups or edit the shared message.
   Unlinked accounts rank individually. The roster supports **100 active accounts**
   (not paused or archived). It loads up to ten at a time using a fixed time window.
   Use **Load more accounts** to bring in the next batch; standings are provisional
   until all accounts load. **Retry missing accounts** retries failures without
-  reloading successes. The requester can page through long standings for one hour.
+  reloading successes. Controls expire after one hour. Only the command requester
+  can load or retry accounts on the shared card.
 - Metrics: win rate, KDA, CS/min, damage/min, average vision, hours played and
   games played. The default minimum is five sampled games; missing metrics do
   not qualify, and equal values share a rank.

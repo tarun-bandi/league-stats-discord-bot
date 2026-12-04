@@ -16,6 +16,13 @@ function chunk(type, data) {
   for (const b of bytes) crc = CRC_TABLE[(crc ^ b) & 255] ^ (crc >>> 8);
   return concat([u32(data.length), bytes, u32((crc ^ 0xffffffff) >>> 0)]);
 }
+
+export async function encodeIndexedPng(pixels, width, height, palette) {
+  const scanlines = new Uint8Array((width + 1) * height);
+  for (let row = 0; row < height; row++) scanlines.set(pixels.subarray(row * width, (row + 1) * width), row * (width + 1) + 1);
+  const compressed = new Uint8Array(await new Response(new Blob([scanlines]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+  return concat([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", concat([u32(width), u32(height), new Uint8Array([8, 3, 0, 0, 0])])), chunk("PLTE", new Uint8Array(palette)), chunk("IDAT", compressed), chunk("IEND", new Uint8Array())]);
+}
 export function axisRank(score) {
   const n = Math.max(0, Math.round(score));
   if (n >= 2800) return `MASTER+ ${n - 2800}`;
@@ -57,8 +64,5 @@ export async function renderLpChart(series, start, end, label, color = [83, 191,
   }
   if (!values.length) text('NO RANK OBSERVATIONS IN THIS PERIOD', left + 20, 190, 2, MUTED);
   text('UTC DATES / DOTS ARE OBSERVATIONS / BREAKS ARE GAPS OR RESETS', 28, 390, 2, MUTED);
-  const scanlines = new Uint8Array((W + 1) * H);
-  for (let row = 0; row < H; row++) scanlines.set(pixels.subarray(row * W, (row + 1) * W), row * (W + 1) + 1);
-  const compressed = new Uint8Array(await new Response(new Blob([scanlines]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
-  return concat([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', concat([u32(W), u32(H), new Uint8Array([8, 3, 0, 0, 0])])), chunk('PLTE', new Uint8Array([...PALETTE, ...color])), chunk('IDAT', compressed), chunk('IEND', new Uint8Array())]);
+  return encodeIndexedPng(pixels, W, H, [...PALETTE, ...color]);
 }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { acquireLease, readState, runLeagueMonitor, saveState, trackerEntries } from "../src/monitor.js";
 import { cloneMonitorSnapshot } from "../src/monitor-snapshot.js";
-import { createSocial, updateSocial } from "../src/social.js";
+import { createSocial, leaderboardBreakdown, updateSocial } from "../src/social.js";
 import { tftCommand, updateTftView } from "../src/tft.js";
 import { trackingCommand } from "../src/tracking.js";
 import { nineToFiveCommand } from "../src/nine-to-five.js";
@@ -119,15 +119,17 @@ test("League leaderboard loads 100 identities in bounded steps and paginates ful
   }
   assert.equal(new Set(calls).size, 100);
   assert.match(payload.embeds[0].description, /100\/100 accounts loaded/);
+  assert.equal(payload.embeds[0].image.url, "attachment://league-scorecard.png");
+  payload = await leaderboardBreakdown(click(button(payload, "accounts")), env);
   const rendered = [];
   for (;;) {
     const embed = payload.embeds[0];
     assert.ok(embed.fields.every((field) => field.value.length <= 1024));
     assert.ok(JSON.stringify(embed).length < 6000);
     rendered.push(embed.fields.map((f) => f.value).join("\n"));
-    const next = button(payload, "nextpage");
+    const next = payload.components.flatMap((row) => row.components).find((b) => b.label === "Next page" && !b.disabled);
     if (!next) break;
-    payload = await updateSocial(click(next), env, loader);
+    payload = await leaderboardBreakdown(click(next, { message: { flags: 64 } }), env);
   }
   const combined = rendered.join("\n");
   assert.equal((combined.match(/Combined/g) ?? []).length, 1);

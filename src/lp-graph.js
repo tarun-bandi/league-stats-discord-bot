@@ -83,7 +83,8 @@ export function responseBody(payload) {
   const { files, ...data } = payload;
   if (!files?.length) return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
   const form = new FormData();
-  form.append('payload_json', JSON.stringify({ ...data, attachments: files.map((file, id) => ({ id, filename: file.filename })) }));
+  form.append('payload_json', JSON.stringify({ ...data, attachments: files.map((file, id) => ({ id, filename: file.filename,
+    ...(file.description ? { description: file.description } : {}) })) }));
   files.forEach((file, id) => form.append(`files[${id}]`, new Blob([file.data], { type: 'image/png' }), file.filename));
   return { body: form };
 }
