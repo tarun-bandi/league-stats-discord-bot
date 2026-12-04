@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../src/index.js";
+import worker, { buildRecentResponse } from "../src/index.js";
 import { profileCommand, createLookup, updateLookup, resolveView, startOfDay, observedLp, buildSessionResponse, championModal } from "../src/features.js";
 import { withDefaults, readProfile } from "../src/preferences.js";
 import { readRecord, writeRecord, leaseRecord, releaseRecord, purgeExpiredRecords } from "../src/store.js";
 import { testDb, interaction, subcommand, envFixture, stateFixture, game, mockLookup } from "./helpers/db.js";
+import { linkPlayerAccount } from "../src/player-profiles.js";
 
 async function signedRun(command, env) {
   const key = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
@@ -97,6 +98,59 @@ test("recent pages move both directions and only fetch uncached pages", async (t
   await updateLookup(click(view, "next"), env); assert.equal(matchRequests, calls);
   const last = await updateLookup(click(view, "next"), env); assert.equal(last.embeds.length, 2);
   assert.equal(last.components[0].components[1].disabled, true);
+});
+
+test("recent games keep the linked name and canonical Riot ID across pages, scoped to NA and the tracking server", async (t) => {
+  const state = stateFixture();
+  state.summoner.riot_id = "OldName#NA1"; // Riot returns the current ID for the same PUUID.
+  linkPlayerAccount(state, state, "Alex");
+  const db = testDb(state), env = envFixture(db);
+  mockLookup(t, Array.from({ length: 3 }, (_, i) => game(10 - i)));
+  const command = interaction("recent", { summoner: "Test#NA1", count: 2 });
+  const initial = await createLookup(command, env);
+  assert.equal(initial.embeds[0].title, "Alex — Test#NA1 — recent games • page 1");
+  assert.equal(initial.embeds[1].title, "Alex — Test#NA1 — 2");
+  const next = await updateLookup(click(await savedView(db, initial), "next"), env);
+  assert.equal(next.embeds[0].title, "Alex — Test#NA1 — recent games • page 2");
+  const outside = await createLookup({ ...command, guild_id: "elsewhere" }, env);
+  const crossRegion = await createLookup(interaction("recent", { summoner: "Test#NA1", region: "euw" }), env);
+  assert.doesNotMatch(JSON.stringify(outside), /Alex/);
+  assert.doesNotMatch(JSON.stringify(crossRegion), /Alex/);
+  const noState = await buildRecentResponse(command, envFixture(testDb()), { account: { puuid: "Test", gameName: "Test", tagLine: "NA1" }, matches: [] });
+  assert.equal(noState.embeds[0].title, "Test#NA1 — recent games");
+});
+
+test("signed live lookups show the profile label for both game statuses without generating mentions", async (t) => {
+  const state = stateFixture();
+  linkPlayerAccount(state, state, "Alex_Main");
+  const replies = [];
+  let active = true;
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = new URL(input);
+    if (url.hostname === "discord.com") { replies.push(JSON.parse(init.body)); return Response.json({ id: "999" }); }
+    if (url.pathname.includes("/realms/")) return Response.json({ v: "16.17.1" });
+    if (url.pathname.endsWith("champion.json")) return Response.json({ data: {} });
+    if (url.pathname.includes("/accounts/by-riot-id/")) {
+      const name = decodeURIComponent(url.pathname.split("/").at(-2));
+      return Response.json({ gameName: name, tagLine: "NA1", puuid: "Test" });
+    }
+    if (url.pathname.includes("/active-games/")) return active && url.hostname.startsWith("na1.") ?
+      Response.json({ participants: [{ puuid: "Test", championId: 238 }], gameQueueConfigId: 420 }) : new Response(null, { status: 404 });
+    throw new Error(`Unexpected request ${url.pathname}`);
+  });
+  const env = envFixture(testDb(state));
+  const command = interaction("live", { summoner: "Test#NA1" });
+  assert.equal((await signedRun(command, env)).type, 5);
+  assert.equal(replies.at(-1).embeds[0].title, "Alex_Main — Test#NA1 — Live");
+  assert.deepEqual(replies.at(-1).allowed_mentions, { parse: [] });
+  await signedRun({ ...command, guild_id: "elsewhere" }, env);
+  assert.equal(replies.at(-1).embeds[0].title, "Test#NA1 — Live");
+  await signedRun(interaction("live", { summoner: "Test#NA1", region: "euw" }), env);
+  assert.equal(replies.at(-1).content, "**Test#NA1** is not currently in a game.");
+  // A separate fixture DB bypasses the cached active game.
+  active = false;
+  await signedRun(command, envFixture(testDb(state)));
+  assert.equal(replies.at(-1).content, "**Alex\\_Main — Test#NA1** is not currently in a game.");
 });
 
 test("history stops at 300 with a clear cap and makes no further match requests", async (t) => {

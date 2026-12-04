@@ -353,6 +353,9 @@ not private identifying information; these are admin-supplied labels, not verifi
 
 New alerts and subsequent completion edits display **Alex — MainAccount#NA1**.
 The tracking list, daily 9–5 report and weekly summary also show these labels.
+In the tracking server, `/leaderboard`, `/recent` and `/live` show the same
+label for linked NA accounts that Riot identifies. Unlinked accounts and game
+data from the OP.GG fallback display only the Riot ID.
 Type either a player name or a Riot ID in account autocomplete; each suggestion
 still selects one exact Riot ID. Labels are not exposed by public health/status
 endpoints or autocomplete in another server. Existing messages are not mass-edited.

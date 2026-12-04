@@ -5,6 +5,7 @@ import { createSocial, updateSocial, resolveSocial, rankPlayers, renderLeaderboa
 import { readRecord, leaseRecord, releaseRecord, writeRecord } from "../src/store.js";
 import { profileCommand } from "../src/features.js";
 import { COMMANDS } from "../src/commands.js";
+import { linkPlayerAccount } from "../src/player-profiles.js";
 import { testDb, stateFixture, envFixture, interaction, subcommand, game, tracker } from "./helpers/db.js";
 
 function mockPlayers(t, { count = 30, fail = () => false, onRequest = () => {} } = {}) {
@@ -63,6 +64,52 @@ test("leaderboard automatically loads the active roster with a fixed window and 
   assert.ok(requests.filter((url) => url.pathname.endsWith("/ids")).every((url) => url.searchParams.get("endTime") === String(view.endTime) && url.searchParams.get("queue") === "420"));
   assert.deepEqual(JSON.parse(db.sqlite.prepare("SELECT state_json FROM monitor_state").get().state_json), state);
   assert.deepEqual(payload.allowed_mentions, { parse: [] });
+});
+
+test("leaderboard shows a shared name but ranks linked accounts separately, including after a retry", async () => {
+  const state = stateFixture(), attempts = [];
+  linkPlayerAccount(state, state, "Alex_Main");
+  linkPlayerAccount(state, state.additional_summoners.b, "Alex_Main");
+  const db = testDb(state), env = envFixture(db);
+  let fail = true;
+  const rpc = { load: async ({ summoner }) => {
+    attempts.push(summoner);
+    if (summoner === "Other#NA1" && fail) return { error: "Unavailable" };
+    const [puuid] = summoner.split("#");
+    const games = puuid === "Third" ? 1 : 8;
+    const wins = puuid === "Third" ? 0 : puuid === "Test" ? 6 : 2;
+    return { player: { name: summoner, riotId: summoner, puuid, games, wins, losses: games - wins, winRate: wins / games * 100 } };
+  } };
+  const initial = await createSocial(interaction("leaderboard"), env, rpc);
+  const fields = initial.embeds[0].fields;
+  assert.ok(fields.find((f) => f.name === "Provisional standings").value.includes("1. Alex\\_Main — Test#NA1"));
+  assert.ok(fields.find((f) => f.name === "Could not load").value.includes("Alex\\_Main — Other#NA1"));
+  assert.match(fields.find((f) => f.name === "Not qualified").value, /^Third#NA1/);
+  state.player_profiles[state.player_profile_id].name = "Alex";
+  db.sqlite.prepare("UPDATE monitor_state SET state_json=?").run(JSON.stringify(state));
+  attempts.length = 0;
+  fail = false;
+  const retry = await updateSocial(click(initial), env, rpc);
+  assert.deepEqual(attempts, ["Other#NA1"]);
+  const standings = retry.embeds[0].fields.find((f) => f.name === "Standings").value;
+  assert.match(standings, /1\. Alex — Test#NA1\*\* — 75\.0%/);
+  assert.match(standings, /2\. Alex — Other#NA1\*\* — 25\.0%/);
+  assert.deepEqual(retry.allowed_mentions, { parse: [] });
+});
+
+test("leaderboard omits profile names for unverified or reused Riot IDs", () => {
+  const state = stateFixture();
+  linkPlayerAccount(state, state, "Alex");
+  linkPlayerAccount(state, state.additional_summoners.b, "Sam");
+  const player = (name, extra) => ({ name, summoner: name, games: 8, wins: 6, losses: 2, winRate: 75, ...extra });
+  const players = [
+    player("Test#NA1", { puuid: "different-account" }),
+    player("Other#NA1", { source: "opgg", availableSample: 8, sourceUrl: "https://op.gg/", fetchedAt: 0 }),
+  ];
+  const card = renderLeaderboard({ query: { days: 7, metric: "winRate", min_games: 5 }, players, roster: players.map((p) => p.summoner), endTime: 123 }, state);
+  assert.match(card.embeds[0].fields[0].value, /Test#NA1/);
+  assert.match(card.embeds[0].fields[0].value, /Other#NA1/);
+  assert.doesNotMatch(JSON.stringify(card), /Alex|Sam/);
 });
 
 test("partial failures retain successes; retries only load failures and preserve card ownership and expiry", async (t) => {

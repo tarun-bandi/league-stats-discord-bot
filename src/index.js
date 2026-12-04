@@ -26,8 +26,9 @@ import { createSocial, updateSocial, resolveSocial } from "./social.js";
 import { trackingCommand, assertMonitorAdmin } from "./tracking.js";
 import { readRecord, purgeExpiredRecords } from "./store.js";
 import { nineToFiveCommand, nineToFiveStatus, runNineToFive } from "./nine-to-five.js";
-import { ACCOUNT_PROFILE_ACTIONS, PROFILE_EDIT_ACTIONS, accountLabel, normalizePlayerName, playerNameFor } from "./player-profiles.js";
+import { ACCOUNT_PROFILE_ACTIONS, PROFILE_EDIT_ACTIONS, accountLabel, escapeProfileText, normalizePlayerName, playerNameFor } from "./player-profiles.js";
 import { assertProfileGuild } from "./profile-accounts.js";
+import { lookupAccountLabel } from "./profile-display.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const MAX_STATS_MATCHES = 30;
@@ -624,13 +625,16 @@ export async function buildRecentResponse(interaction, env, snapshot = null) {
   const allRows = aggregateMatches(matches, account.puuid, 1);
   const stats = { ...allRows, rows: allRows.rows.slice(page * count, (page + 1) * count) };
   const canonicalId = `${account.gameName ?? riotId.gameName}#${account.tagLine ?? riotId.tagLine}`;
-  const catalog = await getChampionCatalog();
+  const [catalog, label] = await Promise.all([
+    getChampionCatalog(),
+    lookupAccountLabel(env, interaction.guild_id, region.platform, account.puuid, canonicalId),
+  ]);
 
   const description = `No recent games returned by Riot.${modeNote(mode) ? `\n${modeNote(mode)}` : ""}`;
 
   return message("", {
     embeds: stats.rows.length ? stats.rows.map((row, index) => ({
-      title: index === 0 ? `${canonicalId} — recent games${snapshot ? ` • page ${page + 1}` : ""}` : `${canonicalId} — ${page * count + index + 1}`,
+      title: index === 0 ? `${label} — recent games${snapshot ? ` • page ${page + 1}` : ""}` : `${label} — ${page * count + index + 1}`,
       color: row.win ? 0x2ecc71 : 0xe05d6f,
       description: `**${row.champion} • ${row.win ? "WIN" : "LOSS"}**\n${row.queue} • ${formatDuration(row.duration)}\n${metricsSummary(row.metrics)}\n${formatEasternDate(row.timestamp)}`,
       ...championThumbnail(catalog, row.championId ?? row.champion),
@@ -638,7 +642,7 @@ export async function buildRecentResponse(interaction, env, snapshot = null) {
     })) : [
       {
         color: 0x5383e8,
-        title: `${canonicalId} — recent games`,
+        title: `${label} — recent games`,
         description,
         footer: { text: `${region.label} • ${mode ? queueName(mode) : "All modes"} • America/New_York` },
       },
@@ -650,14 +654,15 @@ async function buildLiveResponse(interaction, env) {
   const riotId = parseRiotId(optionValue(interaction, "summoner", ""));
   const region = getRegion(interaction);
   const account = await resolveAccount(env, riotId, region);
+  const canonicalId = `${account.gameName ?? riotId.gameName}#${account.tagLine ?? riotId.tagLine}`;
   const url = `https://${region.platform}.api.riotgames.com/lol/spectator/v5/active-games/by-summoner/${encodeURIComponent(account.puuid)}`;
   let game;
   try {
     game = await riotJson(env, url, 20);
   } catch (error) {
     if (error instanceof UserFacingError && /could not find/i.test(error.message)) {
-      const canonicalId = `${account.gameName ?? riotId.gameName}#${account.tagLine ?? riotId.tagLine}`;
-      return message(`**${canonicalId}** is not currently in a game.`, {
+      const label = await lookupAccountLabel(env, interaction.guild_id, region.platform, account.puuid, canonicalId);
+      return message(`**${escapeProfileText(label)}** is not currently in a game.`, {
         embeds: [],
       });
     }
@@ -665,18 +670,20 @@ async function buildLiveResponse(interaction, env) {
   }
 
   const participant = game.participants?.find((entry) => entry.puuid === account.puuid);
-  const championNames = await getChampionCatalog();
+  const [championNames, label] = await Promise.all([
+    getChampionCatalog(),
+    lookupAccountLabel(env, interaction.guild_id, region.platform, account.puuid, canonicalId),
+  ]);
   const champion =
     championInfo(championNames, participant?.championId)?.name ??
     `Champion ${participant?.championId ?? "unknown"}`;
-  const canonicalId = `${account.gameName ?? riotId.gameName}#${account.tagLine ?? riotId.tagLine}`;
   const start = Number(game.gameStartTime) || Date.now();
 
   return message("", {
     embeds: [
       {
         color: 0x57b15b,
-        title: `${canonicalId} — Live`,
+        title: `${label} — Live`,
         ...championThumbnail(championNames, participant?.championId),
         fields: [
           { name: "Champion", value: champion, inline: true },
