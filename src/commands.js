@@ -70,11 +70,11 @@ export const COMMANDS = [
     { name: "status", type: 1, description: "Show weekly recap schedule and delivery status" },
   ] },
   {
-    name: "leaderboard", type: 1, description: "Automatically rank up to 10 active tracked players", dm_permission: false,
+    name: "leaderboard", type: 1, description: "Rank players by combining their linked accounts on the active roster", dm_permission: false,
     options: [
       { name: "metric", description: "Sort by (default win rate)", type: 3, choices: LEADERBOARD_METRICS.map(([name, value]) => ({ name, value })) },
       daysOption, modeOption,
-      { name: "min_games", description: "Minimum sampled games to qualify (default 5)", type: 4, min_value: 1, max_value: 30 }, privateOption,
+      { name: "min_games", description: "Minimum combined sampled games to qualify (default 5)", type: 4, min_value: 1, max_value: 30 }, privateOption,
     ],
   },
   {

@@ -6,6 +6,7 @@ import { readRecord, leaseRecord, releaseRecord, writeRecord } from "../src/stor
 import { profileCommand } from "../src/features.js";
 import { COMMANDS } from "../src/commands.js";
 import { linkPlayerAccount } from "../src/player-profiles.js";
+import { groupLeaderboardRows, leaderboardSample } from "../src/leaderboard-sample.js";
 import { testDb, stateFixture, envFixture, interaction, subcommand, game, tracker } from "./helpers/db.js";
 
 function mockPlayers(t, { count = 30, fail = () => false, onRequest = () => {} } = {}) {
@@ -66,7 +67,7 @@ test("leaderboard automatically loads the active roster with a fixed window and 
   assert.deepEqual(payload.allowed_mentions, { parse: [] });
 });
 
-test("leaderboard shows a shared name but ranks linked accounts separately, including after a retry", async () => {
+test("leaderboard combines a person's accounts and reranks after retrying a missing account", async () => {
   const state = stateFixture(), attempts = [];
   linkPlayerAccount(state, state, "Alex_Main");
   linkPlayerAccount(state, state.additional_summoners.b, "Alex_Main");
@@ -76,8 +77,8 @@ test("leaderboard shows a shared name but ranks linked accounts separately, incl
     attempts.push(summoner);
     if (summoner === "Other#NA1" && fail) return { error: "Unavailable" };
     const [puuid] = summoner.split("#");
-    const games = puuid === "Third" ? 1 : 8;
-    const wins = puuid === "Third" ? 0 : puuid === "Test" ? 6 : 2;
+    const games = puuid === "Third" ? 1 : puuid === "Test" ? 6 : 2;
+    const wins = puuid === "Test" ? 4 : 0;
     return { player: { name: summoner, riotId: summoner, puuid, games, wins, losses: games - wins, winRate: wins / games * 100 } };
   } };
   const initial = await createSocial(interaction("leaderboard"), env, rpc);
@@ -92,9 +93,56 @@ test("leaderboard shows a shared name but ranks linked accounts separately, incl
   const retry = await updateSocial(click(initial), env, rpc);
   assert.deepEqual(attempts, ["Other#NA1"]);
   const standings = retry.embeds[0].fields.find((f) => f.name === "Standings").value;
-  assert.match(standings, /1\. Alex — Test#NA1\*\* — 75\.0%/);
-  assert.match(standings, /2\. Alex — Other#NA1\*\* — 25\.0%/);
+  assert.equal(standings, "**1. Alex** — 50.0% • 4W–4L (8g)\n↳ Test#NA1 (6g)\n↳ Other#NA1 (2g)");
+  assert.doesNotMatch(retry.embeds[0].fields.find((f) => f.name === "Not qualified").value, /Other#NA1/);
   assert.deepEqual(retry.allowed_mentions, { parse: [] });
+});
+
+test("combined games meet the minimum even when neither account would qualify on its own", async (t) => {
+  const state = stateFixture();
+  linkPlayerAccount(state, state, "Alex");
+  linkPlayerAccount(state, state.additional_summoners.b, "Alex");
+  linkPlayerAccount(state, state.additional_summoners.c, "Sam");
+  const env = envFixture(testDb(state));
+  mockPlayers(t, { count: 3 });
+  const payload = await createSocial(interaction("leaderboard", { metric: "kda" }), env, service(env));
+  const fields = payload.embeds[0].fields;
+  assert.equal(fields.find((f) => f.name === "Standings").value, "**1. Alex** — 4.00 • 4W–2L (6g)\n↳ Test#NA1 (3g)\n↳ Other#NA1 (3g)");
+  assert.equal(fields.find((f) => f.name === "Not qualified").value, "Sam — Third#NA1: 3 games");
+  const unqualified = await createSocial(interaction("leaderboard", { min_games: 7 }), env, service(env));
+  assert.equal(unqualified.embeds[0].fields.find((f) => f.name === "Not qualified").value, "Alex: 6 games\n↳ Test#NA1 (3g)\n↳ Other#NA1 (3g)\nSam — Third#NA1: 3 games");
+});
+
+test("pooled rates use totals, skip unknown metrics, and don't double count the same resolved account", () => {
+  const profiles = new Map([["main", { id: "profile-a", name: "Alex" }], ["alt", { id: "profile-a", name: "Alex" }]]);
+  const player = (puuid, wins, rows) => ({ puuid, name: puuid, wins, losses: rows.length - wins, games: rows.length,
+    hours: rows.reduce((sum, row) => sum + row.duration, 0) / 3600, sample: leaderboardSample(rows) });
+  const main = player("main", 1, [
+    { kills: 10, assists: 2, deaths: 0, cs: 100, duration: 600, metrics: { damage_per_minute: 900, vision: null } },
+  ]);
+  const alt = player("alt", 0, [
+    { kills: 2, assists: 4, deaths: 3, cs: 90, duration: 1800, metrics: { damage_per_minute: 300, vision: 10 } },
+    { kills: 0, assists: 2, deaths: 2, cs: 10, duration: 600, metrics: { damage_per_minute: null, vision: 20 } },
+  ]);
+  alt.capped = true;
+  const [row] = groupLeaderboardRows([main, alt, { ...main, name: "Old ID" }], profiles);
+  assert.deepEqual(row.accounts, [main, alt]);
+  assert.equal(row.games, 3);
+  assert.equal(row.wins, 1);
+  assert.equal(row.losses, 2);
+  assert.equal(row.winRate, 1 / 3 * 100);
+  assert.equal(row.hours, 50 / 60);
+  assert.equal(row.kda, 4);
+  assert.equal(row.csPerMinute, 4);
+  assert.equal(row.averageDamagePerMinute, 600);
+  assert.equal(row.averageVision, 15);
+  assert.equal(row.capped, true);
+  const [legacy] = groupLeaderboardRows([main, { ...alt, sample: undefined }], profiles);
+  assert.equal(legacy.winRate, row.winRate);
+  assert.equal(legacy.kda, null);
+  assert.equal(legacy.csPerMinute, null);
+  assert.equal(legacy.averageDamagePerMinute, null);
+  assert.equal(legacy.averageVision, null);
 });
 
 test("leaderboard omits profile names for unverified or reused Riot IDs", () => {
@@ -119,7 +167,7 @@ test("partial failures retain successes; retries only load failures and preserve
   const view = await viewFor(db, payload), key = `social:${view.id}`;
   assert.equal(view.players.length, 2); assert.deepEqual(view.failures.map((f) => f.summoner), ["Other#NA1"]);
   assert.match(payload.embeds[0].title, /incomplete/);
-  assert.equal(payload.components[0].components[0].label, "Retry missing players");
+  assert.equal(payload.components[0].components[0].label, "Retry missing accounts");
   await assert.rejects(resolveSocial(click(payload, { member: { user: { id: "someone" } } }), env), /Only the requester/);
   await assert.rejects(resolveSocial(click(payload, { channel_id: "elsewhere" }), env), /Only the requester/);
   await leaseRecord(db, key, "other");
@@ -170,6 +218,21 @@ test("ten long player names stay within Discord field and embed limits", () => {
   }
 });
 
+test("a group with ten long Riot IDs remains within Discord field and embed limits", () => {
+  const state = { ...tracker("Main"), roster_version: 2, additional_summoners: {} };
+  const roster = [state, ...Array.from({ length: 9 }, (_, i) => state.additional_summoners[i] = tracker(`Alt${i}`))];
+  const players = roster.map((entry, i) => {
+    linkPlayerAccount(state, entry, "_".repeat(32));
+    const name = `${"_".repeat(63)}${i}#${"x".repeat(16)}`;
+    return { name, puuid: entry.summoner.puuid, games: 30, wins: 15, losses: 15, winRate: 50 };
+  });
+  const embed = renderLeaderboard({ query: { days: 7, metric: "winRate", min_games: 5 }, players, roster: players, endTime: 123 }, state).embeds[0];
+  assert.equal(embed.fields.filter((f) => f.name.startsWith("Standings")).length, 2);
+  assert.ok(embed.fields.every((field) => field.value.length <= 1024));
+  assert.ok(JSON.stringify(embed).length < 6000);
+  assert.equal(embed.fields.map((f) => f.value).join("\n").match(/↳/g).length, 10);
+});
+
 test("signed commands route, honor privacy/default account, and signed buttons retry missing players", async (t) => {
   const db = testDb(stateFixture()), env = envFixture(db), replies = [];
   let fail = true;
@@ -179,7 +242,7 @@ test("signed commands route, honor privacy/default account, and signed buttons r
   const payload = replies.at(-1);
   fail = false;
   assert.equal((await signedRun(click(payload), env)).type, 6);
-  assert.match(replies.at(-1).embeds[0].description, /3\/3 players loaded/);
+  assert.match(replies.at(-1).embeds[0].description, /3\/3 accounts loaded/);
   const result = await signedRun(interaction("compare", { opponent: "Other#NA1", private: false }), env);
   assert.equal(result.type, 5); assert.equal(result.data.flags, undefined);
   assert.match(replies.at(-1).embeds[0].title, /comparison/);

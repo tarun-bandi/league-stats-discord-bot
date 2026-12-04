@@ -135,7 +135,7 @@ test("fallback cards cite OP.GG and do not rank missing vision as zero", async (
   const payload = renderLeaderboard(view);
   assert.match(JSON.stringify(payload), /OP.GG fallback/);
   assert.match(JSON.stringify(payload), /metric unavailable/);
-  assert.match(JSON.stringify(payload), /No qualifying players/);
+  assert.match(JSON.stringify(payload), /No qualifying entries/);
   const recent = await buildOpggResponse(interaction("recent", { summoner: query.summoner }), env);
   assert.match(recent.embeds[0].title, /OP.GG fallback/);
   assert.deepEqual(recent.allowed_mentions, { parse: [] });

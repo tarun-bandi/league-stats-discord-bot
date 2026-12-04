@@ -58,10 +58,12 @@ Omit `champion` for the existing overall stats. Riot may not expose completed AR
 ## Leaderboards and comparisons
 
 - `/leaderboard metric:Win rate days:7 mode:Ranked Solo/Duo min_games:5`
-  ranks active (not paused or archived) NA accounts in the configured tracking server.
-  It automatically loads the entire active roster, up to **10 players**, using a
-  fixed time window. No per-player clicks are needed. If a lookup fails or times
-  out, the card labels the missing players and offers **Retry missing players**
+  ranks each linked person once in the configured tracking server. Standings
+  and the minimum-game requirement combine the samples from their active NA
+  accounts, with each contributing Riot ID and sample count shown under the row.
+  Unlinked accounts rank individually. It loads up to **10 active accounts**
+  (not paused or archived) using a fixed time window. If a lookup fails or times
+  out, the card labels the missing accounts and offers **Retry missing accounts**
   to its requester for one hour. Successful results are preserved on retry.
 - Metrics: win rate, KDA, CS/min, damage/min, average vision, hours played and
   games played. The default minimum is five sampled games; missing metrics do
@@ -73,13 +75,16 @@ Omit `champion` for the existing overall stats. Riot may not expose completed AR
   Leaderboards always use NA, regardless of your saved region.
 
 To fit the Worker request budget, leaderboards sample the newest **30 games per
-player**, fetched automatically through private Worker RPC calls; comparisons
-sample **15 per player**. Each player lookup stays within the free external
-request budget. Two players load concurrently, with a 24-second total loading
+account**, fetched automatically through private Worker RPC calls; comparisons
+sample **15 per account**. Each account lookup stays within the free external
+request budget. Two accounts load concurrently, with a 24-second total loading
 deadline so the bot can return a partial result instead of leaving Discord waiting.
 These are sampled totals, including hours/games played, not guaranteed totals for
-an entire week or month. Capped samples are labeled. Empty periods and unavailable
-metrics are explicit. These commands do not enroll accounts or change monitor state.
+an entire week or month. Combined rates use totals or per-game samples, not an
+average of account averages. A match played by two linked accounts counts as
+one appearance per account. OP.GG results stay separate because that fallback
+doesn't verify the stable Riot account ID. Capped samples and unavailable metrics
+are labeled. These commands do not enroll accounts or change monitor state.
 
 ## Cache and rate-limit fallback
 
@@ -353,14 +358,15 @@ not private identifying information; these are admin-supplied labels, not verifi
 
 New alerts and subsequent completion edits display **Alex — MainAccount#NA1**.
 The tracking list, daily 9–5 report and weekly summary also show these labels.
-In the tracking server, `/leaderboard`, `/recent` and `/live` show the same
-label for linked NA accounts that Riot identifies. Unlinked accounts and game
+In the tracking server, `/recent` and `/live` show the same label for linked NA
+accounts that Riot identifies. `/leaderboard` combines those accounts under one
+entry per person and lists the Riot IDs beneath it. Unlinked accounts and game
 data from the OP.GG fallback display only the Riot ID.
 Type either a player name or a Riot ID in account autocomplete; each suggestion
 still selects one exact Riot ID. Labels are not exposed by public health/status
 endpoints or autocomplete in another server. Existing messages are not mass-edited.
-Stats, match deduplication, LP and report counts remain **per account**, not combined
-across a person's smurfs. Linking does not alter `/profile set/show/clear` defaults.
+Outside the leaderboard, stats, match deduplication, LP and report counts remain
+**per account**. Linking does not alter `/profile set/show/clear` defaults.
 
 Profiles are stored additively in the existing D1 state as `player_profiles`
 (stable profile IDs to names) and each tracker's `player_profile_id`. No migration

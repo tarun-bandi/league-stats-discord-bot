@@ -20,7 +20,7 @@ function accountsList(state, options) {
   if (!Number.isInteger(page) || page < 1 || page > pages) throw new UserFacingError(`Choose an accounts page from 1 to ${pages}.`);
   return `Player accounts${profile ? ` — ${escapeProfileText(profile[1].name)}` : ""} (page ${page}/${pages})\n` +
     (accounts.slice((page - 1) * 10, page * 10).map((account) => `${escapeProfileText(account.label)} · ${account.status}`).join("\n") || "No linked accounts.") +
-    "\nNames group accounts; stats and game histories remain separate. /profile set/show/clear still manage your personal defaults.";
+    "\n/leaderboard combines linked accounts; individual stats and game histories stay separate. /profile set/show/clear still manage your personal defaults.";
 }
 
 export async function accountProfileCommand(interaction, env) {
