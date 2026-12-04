@@ -279,7 +279,14 @@ Use `/track add/remove/list/pause/resume` in the configured alerts server with
 Manage Server or Administrator permission. Up to **100 accounts** may be active;
 paused/archived records remain available for deduplication and grouped-message edits.
 Browse the full roster with `/track list page:2` and subsequent pages.
-Add/resume establish a fresh completed-match cutoff and do not replay older games.
+`/track add` acknowledges privately and queues the account even during a monitor
+check. The minute scheduler processes one eligible add at a time. `/track list`
+shows the pending count, the first queued accounts, and the latest outcomes.
+Duplicate pending requests for the same Riot ID are coalesced. Temporary Riot
+errors are retried with backoff, honoring Retry-After. Invalid IDs and a full
+active roster produce a failed result without changing the roster.
+Adding or resuming an account establishes a fresh completed-match cutoff when
+it is enabled, so completed games from before enrollment are not replayed.
 The one-minute scheduler rotates unfinished work when its request budget is used;
 at 100 accounts it takes many ticks to revisit everyone. One tick is not one full
 roster pass, so live alerts can arrive later or only be seen at completion.

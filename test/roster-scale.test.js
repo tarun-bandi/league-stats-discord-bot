@@ -4,7 +4,7 @@ import { acquireLease, readState, runLeagueMonitor, saveState, trackerEntries } 
 import { cloneMonitorSnapshot } from "../src/monitor-snapshot.js";
 import { createSocial, leaderboardBreakdown, updateSocial } from "../src/social.js";
 import { tftCommand, updateTftView } from "../src/tft.js";
-import { trackingCommand } from "../src/tracking.js";
+import { drainTrackAdds, trackingCommand } from "../src/tracking.js";
 import { nineToFiveCommand } from "../src/nine-to-five.js";
 import { summaryCommand } from "../src/recap.js";
 import { linkPlayerAccount } from "../src/player-profiles.js";
@@ -27,13 +27,16 @@ test("the 100th account can enroll, the 101st is rejected without contacting Rio
     throw new Error("Unexpected request");
   });
   await trackingCommand(subcommand("track", "add", { summoner: `${name(99)}#NA1` }), env);
+  assert.equal((await drainTrackAdds(env)).status, "succeeded");
   assert.equal(trackerEntries(await readState(db)).length, 100);
   const requests = network.mock.callCount();
-  await assert.rejects(trackingCommand(subcommand("track", "add", { summoner: "TooMany#NA1" }), env), /100 accounts/);
+  await trackingCommand(subcommand("track", "add", { summoner: "TooMany#NA1" }, { id: "1001" }), env);
+  assert.equal((await drainTrackAdds(env)).status, "failed");
   assert.equal(network.mock.callCount(), requests);
   const last = await trackingCommand(subcommand("track", "list", { page: 10 }), env);
   assert.match(last, /page 10\/10 \(100\/100 active/);
   assert.match(last, /Player099#NA1/);
+  assert.match(last, /100 accounts are already active/);
 });
 
 test("oversized snapshots preserve Unicode and all history across atomic page writes and reject missing pages", async (t) => {

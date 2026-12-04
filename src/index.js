@@ -23,7 +23,7 @@ import { riotKeyFingerprint } from "./riot-key.js";
 import { readProfile, withDefaults, commandOptions, optionsObject } from "./preferences.js";
 import { createLookup, updateLookup, resolveView, championModal, profileCommand, featureMessage } from "./features.js";
 import { createSocial, updateSocial, resolveSocial, leaderboardBreakdown } from "./social.js";
-import { trackingCommand, assertMonitorAdmin } from "./tracking.js";
+import { trackingCommand, assertMonitorAdmin, drainTrackAdds } from "./tracking.js";
 import { readRecord, purgeExpiredRecords } from "./store.js";
 import { nineToFiveCommand, nineToFiveStatus, runNineToFive } from "./nine-to-five.js";
 import { ACCOUNT_PROFILE_ACTIONS, PROFILE_EDIT_ACTIONS, accountLabel, escapeProfileText, normalizePlayerName, playerNameFor } from "./player-profiles.js";
@@ -852,12 +852,22 @@ async function runComponent(interaction, env, context) {
   }
 }
 
+async function runMonitorTick(env, detectionTimestamp) {
+  // Give one eligible add a chance before the monitor takes the shared lease.
+  // A queue storage/enrollment failure must not suppress scheduled alerts.
+  try { await drainTrackAdds(env); }
+  catch (error) {
+    console.error("Tracking add queue failed", error instanceof Error ? error.message : String(error));
+  }
+  return runLeagueMonitor(env, { detectionTimestamp });
+}
+
 export default {
   async scheduled(controller, env, context) {
     // The report still surfaces (with a delayed-data warning) during a Riot
     // outage or a busy monitor. It never writes the authoritative game state.
     const results = await Promise.allSettled([
-      runLeagueMonitor(env, { detectionTimestamp: controller.scheduledTime || Date.now() }),
+      runMonitorTick(env, controller.scheduledTime || Date.now()),
       context?.exports?.NineToFive ? context.exports.NineToFive.run() : runNineToFive(env),
       context?.exports?.WeeklyRecap ? context.exports.WeeklyRecap.run(controller.scheduledTime || Date.now()) : runWeeklyRecap(env, controller.scheduledTime || Date.now()),
     ]);

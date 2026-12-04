@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { trackingCommand, assertMonitorAdmin } from "../src/tracking.js";
+import { trackingCommand, assertMonitorAdmin, drainTrackAdds } from "../src/tracking.js";
 import { readState, trackerEntries, runLeagueMonitor, validateMonitorState, monitorStatus } from "../src/monitor.js";
 import { reportCredentialHealth } from "../src/health.js";
 import { readRecord } from "../src/store.js";
@@ -45,13 +45,17 @@ test("tracking requires real Manage Server/Admin permissions and the configured 
 test("adding a tracker establishes a fresh cursor and preserves every existing reported game", async (t) => {
   const state = stateFixture(); state.reported_games.old = { status: "completed", discord_message_id: "old" };
   const db = testDb(state); const env = envFixture(db); mockMonitor(t, { current: "NA1_200" });
-  assert.match(await trackingCommand(subcommand("track", "add", { summoner: "New#NA1" }), env), /Existing completed games will not be announced/);
+  const command = subcommand("track", "add", { summoner: "New#NA1" });
+  assert.match(await trackingCommand(command, env), /Queued/);
+  assert.deepEqual(await readState(db), state);
+  assert.equal((await drainTrackAdds(env)).status, "succeeded");
   const after = await readState(db);
   assert.equal(after.roster_version, 2); assert.equal(trackerEntries(after).length, 4);
   assert.deepEqual(after.reported_games, state.reported_games);
   const added = trackerEntries(after).find(({ tracker }) => tracker.summoner.riot_id === "New#NA1").tracker;
   assert.equal(added.riot_newest_completed_match_id, "NA1_200"); assert.deepEqual(added.reported_games, {});
-  await assert.rejects(trackingCommand(subcommand("track", "add", { summoner: "New#NA1" }), env), /already tracked/);
+  assert.match(await trackingCommand(command, env), /added/);
+  assert.equal((await drainTrackAdds(env)).status, "idle");
 });
 
 test("pause, archive and resume preserve history and resume skips paused games", async (t) => {
@@ -70,7 +74,9 @@ test("pause, archive and resume preserve history and resume skips paused games",
 
 test("tracking lease conflicts and Riot failures leave authoritative state unchanged", async (t) => {
   const state = stateFixture(); const db = testDb(state); const env = envFixture(db); mockMonitor(t, { authFails: true });
-  await assert.rejects(trackingCommand(subcommand("track", "add", { summoner: "New#NA1" }), env), /invalid or expired/);
+  await trackingCommand(subcommand("track", "add", { summoner: "New#NA1" }), env);
+  assert.equal((await drainTrackAdds(env)).status, "retry");
+  assert.match(await trackingCommand(subcommand("track", "list"), env), /invalid or expired/);
   assert.deepEqual(await readState(db), state);
   db.sqlite.prepare("UPDATE monitor_state SET lease_until=?").run(Date.now() + 60000);
   await assert.rejects(trackingCommand(subcommand("track", "pause", { summoner: "Test#NA1" }), env), /checking games/);
