@@ -22,7 +22,7 @@ import { getChampionCatalog, championInfo, championThumbnail, championAutocomple
 import { riotKeyFingerprint } from "./riot-key.js";
 import { readProfile, withDefaults, commandOptions, optionsObject } from "./preferences.js";
 import { createLookup, updateLookup, resolveView, championModal, profileCommand, featureMessage } from "./features.js";
-import { createSocial, updateSocial, resolveSocial } from "./social.js";
+import { createSocial, updateSocial, resolveSocial, leaderboardBreakdown } from "./social.js";
 import { trackingCommand, assertMonitorAdmin } from "./tracking.js";
 import { readRecord, purgeExpiredRecords } from "./store.js";
 import { nineToFiveCommand, nineToFiveStatus, runNineToFive } from "./nine-to-five.js";
@@ -938,6 +938,11 @@ export default {
           return json({ type: 6 });
         }
         if (String(interaction.data.custom_id).startsWith("social:") && interaction.type === 3) {
+          const [, , action, detailPage] = interaction.data.custom_id.split(":");
+          if (action === "accounts") {
+            const payload = await leaderboardBreakdown(interaction, env);
+            return detailPage === undefined ? json({ type: 4, data: { ...payload, flags: 64 } }) : json({ type: 7, data: payload });
+          }
           await resolveSocial(interaction, env);
           context.waitUntil(runComponent(interaction, env, context));
           return json({ type: 6 });

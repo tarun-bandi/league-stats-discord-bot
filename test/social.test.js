@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { autocompleteResponse } from "../src/index.js";
-import { createSocial, updateSocial, resolveSocial, rankPlayers, renderLeaderboard, playerStats, loadRoster } from "../src/social.js";
+import { createSocial, updateSocial, resolveSocial, rankPlayers, renderLeaderboard, renderLeaderboardCard, leaderboardBreakdown, playerStats, loadRoster } from "../src/social.js";
 import { readRecord, leaseRecord, releaseRecord, writeRecord } from "../src/store.js";
 import { profileCommand } from "../src/features.js";
 import { COMMANDS } from "../src/commands.js";
@@ -33,7 +33,9 @@ const service = (env) => ({ load: async (query, window) => {
 } });
 const cardId = (payload) => payload.components[0].components[0].custom_id;
 const click = (payload, extra = {}) => interaction("", {}, { type: 3, data: { custom_id: cardId(payload) }, ...extra });
+const detailsClick = (payload, extra = {}) => click(payload, { data: { custom_id: payload.components[0].components.find((button) => button.label === "Account breakdown").custom_id }, ...extra });
 const viewFor = (db, payload) => readRecord(db, cardId(payload).split(":").slice(0, 2).join(":"));
+const parseReply = (init) => JSON.parse(init.body instanceof FormData ? init.body.get("payload_json") : init.body);
 
 async function signedRun(command, env) {
   const key = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
@@ -61,7 +63,9 @@ test("leaderboard automatically loads the active roster with a fixed window and 
   assert.deepEqual(view.roster, ["Test#NA1", "Other#NA1"]);
   assert.equal(view.query.region, "na"); assert.doesNotMatch(payload.embeds[0].title, /incomplete/);
   assert.equal(view.players.length, 2); assert.ok(view.players.every((p) => p.games === 30 && p.hours === 15));
-  assert.deepEqual(payload.components, []);
+  assert.deepEqual(payload.components[0].components.map((b) => b.label), ["Account breakdown"]);
+  assert.equal(payload.embeds[0].image.url, "attachment://league-scorecard.png");
+  assert.deepEqual([...payload.files[0].data.slice(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   assert.ok(requests.filter((url) => url.pathname.endsWith("/ids")).every((url) => url.searchParams.get("endTime") === String(view.endTime) && url.searchParams.get("queue") === "420"));
   assert.deepEqual(JSON.parse(db.sqlite.prepare("SELECT state_json FROM monitor_state").get().state_json), state);
   assert.deepEqual(payload.allowed_mentions, { parse: [] });
@@ -82,7 +86,7 @@ test("leaderboard combines a person's accounts and reranks after retrying a miss
     return { player: { name: summoner, riotId: summoner, puuid, games, wins, losses: games - wins, winRate: wins / games * 100 } };
   } };
   const initial = await createSocial(interaction("leaderboard"), env, rpc);
-  const fields = initial.embeds[0].fields;
+  const fields = (await leaderboardBreakdown(detailsClick(initial), env)).embeds[0].fields;
   assert.ok(fields.find((f) => f.name === "Provisional standings").value.includes("1. Alex\\_Main — Test#NA1"));
   assert.ok(fields.find((f) => f.name === "Could not load").value.includes("Alex\\_Main — Other#NA1"));
   assert.match(fields.find((f) => f.name === "Not qualified").value, /^Third#NA1/);
@@ -92,9 +96,10 @@ test("leaderboard combines a person's accounts and reranks after retrying a miss
   fail = false;
   const retry = await updateSocial(click(initial), env, rpc);
   assert.deepEqual(attempts, ["Other#NA1"]);
-  const standings = retry.embeds[0].fields.find((f) => f.name === "Standings").value;
-  assert.equal(standings, "**1. Alex** — 50.0% • 4W–4L (8g)\n↳ Test#NA1 (6g)\n↳ Other#NA1 (2g)");
-  assert.doesNotMatch(retry.embeds[0].fields.find((f) => f.name === "Not qualified").value, /Other#NA1/);
+  const full = (await leaderboardBreakdown(detailsClick(retry), env)).embeds[0].fields;
+  const standings = full.find((f) => f.name === "Standings").value;
+  assert.equal(standings, "**1. Alex** — 50.0% • 4W–4L (8g)\n↳ Test#NA1 (6g) · 4W–2L\n↳ Other#NA1 (2g) · 0W–2L");
+  assert.doesNotMatch(full.find((f) => f.name === "Not qualified").value, /Other#NA1/);
   assert.deepEqual(retry.allowed_mentions, { parse: [] });
 });
 
@@ -106,11 +111,12 @@ test("combined games meet the minimum even when neither account would qualify on
   const env = envFixture(testDb(state));
   mockPlayers(t, { count: 3 });
   const payload = await createSocial(interaction("leaderboard", { metric: "kda" }), env, service(env));
-  const fields = payload.embeds[0].fields;
-  assert.equal(fields.find((f) => f.name === "Standings").value, "**1. Alex** — 4.00 • 4W–2L (6g)\n↳ Test#NA1 (3g)\n↳ Other#NA1 (3g)");
+  const fields = (await leaderboardBreakdown(detailsClick(payload), env)).embeds[0].fields;
+  assert.equal(fields.find((f) => f.name === "Standings").value, "**1. Alex** — 4.00 • 4W–2L (6g)\n↳ Test#NA1 (3g) · 2W–1L\n↳ Other#NA1 (3g) · 2W–1L");
   assert.equal(fields.find((f) => f.name === "Not qualified").value, "Sam — Third#NA1: 3 games");
   const unqualified = await createSocial(interaction("leaderboard", { min_games: 7 }), env, service(env));
-  assert.equal(unqualified.embeds[0].fields.find((f) => f.name === "Not qualified").value, "Alex: 6 games\n↳ Test#NA1 (3g)\n↳ Other#NA1 (3g)\nSam — Third#NA1: 3 games");
+  assert.equal((await leaderboardBreakdown(detailsClick(unqualified), env)).embeds[0].fields.find((f) => f.name === "Not qualified").value,
+    "Alex: 6 games\n↳ Test#NA1 (3g) · 2W–1L\n↳ Other#NA1 (3g) · 2W–1L\nSam — Third#NA1: 3 games");
 });
 
 test("pooled rates use totals, skip unknown metrics, and don't double count the same resolved account", () => {
@@ -178,7 +184,8 @@ test("partial failures retain successes; retries only load failures and preserve
   const before = requests.length; fail = false;
   const completed = await updateSocial(click(payload), env, service(env));
   assert.equal((await readRecord(db, key)).players.length, 3);
-  assert.deepEqual(completed.components, []);
+  assert.deepEqual(completed.components[0].components.map((b) => b.label), ["Account breakdown"]);
+  assert.equal(completed.embeds[0].image.url, "attachment://league-scorecard.png");
   assert.ok(requests.slice(before).every((url) => url.pathname.includes("Other")));
   const total = requests.length; await updateSocial(click(payload), env, service(env)); assert.equal(requests.length, total);
   await writeRecord(db, key, view, Date.now() - 1);
@@ -236,13 +243,16 @@ test("a group with ten long Riot IDs remains within Discord field and embed limi
 test("signed commands route, honor privacy/default account, and signed buttons retry missing players", async (t) => {
   const db = testDb(stateFixture()), env = envFixture(db), replies = [];
   let fail = true;
-  mockPlayers(t, { count: 5, fail: (url) => fail && url.pathname.includes("Other"), onRequest: (url, init) => { if (url.hostname === "discord.com") replies.push(JSON.parse(init.body)); } });
+  mockPlayers(t, { count: 5, fail: (url) => fail && url.pathname.includes("Other"), onRequest: (url, init) => { if (url.hostname === "discord.com") replies.push(parseReply(init)); } });
   await profileCommand(subcommand("profile", "set", { summoner: "Test#NA1", private: true }), env);
   assert.equal((await signedRun(interaction("leaderboard"), env)).data.flags, 64);
   const payload = replies.at(-1);
+  assert.deepEqual(payload.attachments.map(({ filename }) => filename), ["league-scorecard.png"]);
+  assert.match(payload.attachments[0].description, /accessible standings/);
   fail = false;
   assert.equal((await signedRun(click(payload), env)).type, 6);
   assert.match(replies.at(-1).embeds[0].description, /3\/3 accounts loaded/);
+  assert.deepEqual(replies.at(-1).attachments.map(({ filename }) => filename), ["league-scorecard.png"]);
   const result = await signedRun(interaction("compare", { opponent: "Other#NA1", private: false }), env);
   assert.equal(result.type, 5); assert.equal(result.data.flags, undefined);
   assert.match(replies.at(-1).embeds[0].title, /comparison/);
@@ -250,6 +260,45 @@ test("signed commands route, honor privacy/default account, and signed buttons r
   const suggestions = await autocompleteResponse({ data: { name: "compare", options: [{ name: "opponent", focused: true, value: "oth" }] } }, env);
   assert.deepEqual((await suggestions.json()).data.choices, [{ name: "Other#NA1", value: "Other#NA1" }]);
   assert.equal(COMMANDS.find((c) => c.name === "compare").options[0].required, true);
+});
+
+test("account breakdown is private, uses no Riot calls, and respects private cards, channel, guild and expiry", async (t) => {
+  const db = testDb(stateFixture()), env = envFixture(db);
+  mockPlayers(t, { count: 5 });
+  const publicCard = await createSocial(interaction("leaderboard"), env, service(env));
+  const privateCard = await createSocial(interaction("leaderboard", { private: true }), env, service(env));
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("Breakdown must not make an external request"); });
+  const guest = { member: { user: { id: "guest" } } };
+  const opened = await signedRun(detailsClick(publicCard, guest), env);
+  assert.equal(opened.type, 4);
+  assert.equal(opened.data.flags, 64);
+  assert.deepEqual(opened.data.allowed_mentions, { parse: [] });
+  assert.match(opened.data.embeds[0].fields[0].value, /Test#NA1/);
+  const pageId = detailsClick(publicCard).data.custom_id + ":1";
+  const paged = await signedRun(detailsClick(publicCard, { ...guest, message: { flags: 64 }, data: { custom_id: pageId } }), env);
+  assert.equal(paged.type, 7);
+  assert.match(paged.data.embeds[0].title, /account breakdown/);
+  const publicUpdate = await signedRun(detailsClick(publicCard, { ...guest, data: { custom_id: pageId } }), env);
+  assert.equal(publicUpdate.type, 4);
+  assert.match(publicUpdate.data.content, /Unsupported leaderboard control/);
+  const blocked = await signedRun(detailsClick(privateCard, guest), env);
+  assert.equal(blocked.data.flags, 64);
+  assert.match(blocked.data.content, /Only the requester/);
+  for (const extra of [{ channel_id: "another" }, { guild_id: "another" }]) {
+    assert.match((await signedRun(detailsClick(publicCard, extra), env)).data.content, /original context/);
+  }
+  const view = await viewFor(db, publicCard);
+  await writeRecord(db, `social:${view.id}`, view, Date.now() - 1);
+  assert.match((await signedRun(detailsClick(publicCard), env)).data.content, /expired/);
+});
+
+test("a scorecard rendering failure falls back to full text and clears any old attachment", async () => {
+  const view = { id: "fixture", query: { days: 7, mode: 0, metric: "winRate", min_games: 5 }, roster: [], players: [], endTime: 1000 };
+  const payload = await renderLeaderboardCard(view, null, async () => { throw new Error("renderer unavailable"); });
+  assert.deepEqual(payload.attachments, []);
+  assert.ok(!payload.files);
+  assert.equal(payload.components[0].components[0].label, "Account breakdown");
+  assert.equal(payload.embeds[0].fields[0].value, "No qualifying entries loaded.");
 });
 
 test("worst-case cache misses and reply stay below 50 external requests, D1 below 1000", async (t) => {
