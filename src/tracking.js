@@ -1,6 +1,7 @@
 import { acquireLease, releaseLease, readState, saveState, trackerEntries, validateMonitorState, resolveTrackedAccount } from "./monitor.js";
 import { optionsObject } from "./preferences.js";
 import { parseRiotId, UserFacingError } from "./index.js";
+import { accountLabel, escapeProfileText, playerNameFor } from "./player-profiles.js";
 
 const normalize = (value) => String(value).trim().toLowerCase();
 export function assertMonitorAdmin(interaction, env) {
@@ -50,7 +51,7 @@ export async function trackingCommand(interaction, env) {
   try {
     const state = await readState(env.MONITOR_DB);
     const entries = trackerEntries(state);
-    if (action === "list") return `Tracking roster (${entries.length} saved; up to 10 active):\n${entries.slice(0, 25).map(({ tracker }) => `${tracker.summoner.riot_id} — ${tracker.removed_at ? "archived" : tracker.monitor_paused ? "paused" : "active"}`).join("\n")}\nAlerts: ${state.alert_mode === "completed" ? "completed only" : "live + completed"}. Archived history is retained.`;
+    if (action === "list") return `Tracking roster (${entries.length} saved; up to 10 active):\n${entries.slice(0, 10).map(({ tracker }) => `${escapeProfileText(accountLabel(tracker.summoner.riot_id, playerNameFor(state, tracker)))} — ${tracker.removed_at ? "archived" : tracker.monitor_paused ? "paused" : "active"}`).join("\n")}\n${entries.length > 10 ? "Showing the first 10 saved accounts. Use /profile accounts to browse the full roster.\n" : ""}Alerts: ${state.alert_mode === "completed" ? "completed only" : "live + completed"}. Archived history is retained.`;
     state.roster_version = 2;
     let result;
     if (action === "alerts") {

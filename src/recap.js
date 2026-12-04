@@ -5,6 +5,7 @@ import { assertMonitorAdmin } from "./tracking.js";
 import { UserFacingError } from "./errors.js";
 import { rankScore } from "./ranks.js";
 import { retryAt } from "./data-cache.js";
+import { accountLabel, playerNameFor } from "./player-profiles.js";
 
 const DAY = 86400_000, WEEK = 7 * DAY, HOUR = 3600_000;
 const QUEUES = { RANKED_SOLO_5x5: "Solo/Duo", RANKED_FLEX_SR: "Flex" };
@@ -50,7 +51,7 @@ export function recapPayload(state, start, end) {
     const wins = games.filter((g) => g.result === "WIN").length;
     let streak = 0, longest = 0;
     for (const game of games) { streak = game.result === "LOSS" ? streak + 1 : 0; longest = Math.max(streak, longest); }
-    return { name: safe(t.summoner.riot_id), games: games.length, wins, longest, paused: t.monitor_paused,
+    return { name: safe(accountLabel(t.summoner.riot_id, playerNameFor(state, t))), games: games.length, wins, longest, paused: t.monitor_paused,
       lp: Object.fromEntries(Object.keys(QUEUES).map((q) => [q, weeklyLp((t.rank_history ?? []).filter((p) => !t.monitor_started_at || Date.parse(p.at) >= Date.parse(t.monitor_started_at)), q, start, end)])) };
   });
   const highlights = [];

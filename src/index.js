@@ -12,6 +12,8 @@ import {
   monitorConfiguration,
   monitorEnabled,
   monitorStatus,
+  readState,
+  trackerEntries,
   runLeagueMonitor,
 } from "./monitor.js";
 import { MODE_CHOICES, queueName, modeNote, matchMetrics, metricsSummary } from "./league.js";
@@ -24,6 +26,8 @@ import { createSocial, updateSocial, resolveSocial } from "./social.js";
 import { trackingCommand, assertMonitorAdmin } from "./tracking.js";
 import { readRecord, purgeExpiredRecords } from "./store.js";
 import { nineToFiveCommand, nineToFiveStatus, runNineToFive } from "./nine-to-five.js";
+import { ACCOUNT_PROFILE_ACTIONS, PROFILE_EDIT_ACTIONS, accountLabel, normalizePlayerName, playerNameFor } from "./player-profiles.js";
+import { assertProfileGuild } from "./profile-accounts.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const MAX_STATS_MATCHES = 30;
@@ -86,21 +90,34 @@ export function summonerAutocompleteChoices(
   const seen = new Set();
 
   return summoners
-    .map((riotId) => String(riotId ?? "").trim())
-    .filter((riotId) => {
+    .map((entry) => ({ riotId: String(entry?.riotId ?? entry ?? "").trim(), playerName: entry?.playerName }))
+    .filter(({ riotId, playerName }) => {
       const normalized = riotId.toLowerCase();
-      if (!riotId || seen.has(normalized) || !normalized.includes(query)) {
+      if (!riotId || seen.has(normalized) || !accountLabel(normalized, playerName?.toLowerCase()).includes(query)) {
         return false;
       }
       seen.add(normalized);
       return true;
     })
     .slice(0, 25)
-    .map((riotId) => ({ name: riotId, value: riotId }));
+    .map(({ riotId, playerName }) => ({ name: accountLabel(riotId, playerName).slice(0, 100), value: riotId }));
 }
 
 export async function autocompleteResponse(interaction, env) {
   const focused = commandOptions(interaction).find((option) => option.focused);
+  const profileAction = interaction.data?.name === "profile" ? interaction.data.options?.[0]?.name : null;
+  const profileGuild = Boolean(env.DISCORD_GUILD_ID && interaction.guild_id === env.DISCORD_GUILD_ID);
+  if (focused?.name === "name" && ["link", "rename", "accounts"].includes(profileAction)) {
+    if (!profileGuild) return json({ type: 8, data: { choices: [] } });
+    try {
+      const state = await readState(env.MONITOR_DB);
+      const query = normalizePlayerName(focused.value);
+      const choices = Object.values(state.player_profiles ?? {}).map(({ name }) => name)
+        .filter((name) => normalizePlayerName(name).includes(query)).sort((a, b) => a.localeCompare(b)).slice(0, 25)
+        .map((name) => ({ name, value: name }));
+      return json({ type: 8, data: { choices } });
+    } catch { return json({ type: 8, data: { choices: [] } }); }
+  }
   if (focused?.name === "champion" && interaction.data?.name === "stats") {
     const catalog = await getChampionCatalog();
     return json({ type: 8, data: { choices: championAutocompleteChoices(catalog, focused.value) } });
@@ -114,10 +131,11 @@ export async function autocompleteResponse(interaction, env) {
 
   let summoners = MONITORED_SUMMONER_DEFAULTS;
   try {
-    const status = await monitorStatus(env);
-    if (Array.isArray(status.summoners) && status.summoners.length) {
-      summoners = status.summoners;
-    }
+    const state = await readState(env.MONITOR_DB);
+    const includeArchived = profileGuild && (ACCOUNT_PROFILE_ACTIONS.includes(profileAction) || interaction.data?.name === "track");
+    summoners = trackerEntries(state).filter(({ tracker }) => includeArchived || !tracker.removed_at)
+      .map(({ tracker }) => ({ riotId: tracker.summoner.riot_id,
+        playerName: profileGuild ? playerNameFor(state, tracker) : null }));
   } catch (error) {
     console.error(
       "LeagueStats autocomplete could not read monitor state",
@@ -708,6 +726,11 @@ function helpResponse() {
             inline: false,
           },
           {
+            name: "Player profiles (mains and smurfs)",
+            value: "`/profile link name:Alex summoner:MainAccount#NA1` — admin: label a tracked account; repeat for each smurf.\n`/profile accounts` — privately browse accounts by name.\n`/profile rename` and `/profile unlink` — admin: manage names without changing tracking. Stats stay per account; personal defaults are separate.",
+            inline: false,
+          },
+          {
             name: "Monitor & data",
             value: "Card controls belong to the requester and expire after an hour. Load more scans older games in batches (up to 300); coverage is labeled. Rank remains account-wide.\nAdmins can add/pause/resume/archive NA trackers without erasing history. Existing live messages still finish in completed-only mode.\nARAM Mayhem depends on Riot's API; unavailable games are not invented.\n[Source & setup](https://github.com/tarun-bandi/league-stats-discord-bot)",
             inline: false,
@@ -918,6 +941,11 @@ export default {
       try {
         const administrative = ["profile", "track", "weekly"].includes(interaction.data.name);
         if (["track", "weekly"].includes(interaction.data.name)) assertMonitorAdmin(interaction, env);
+        if (interaction.data.name === "profile") {
+          const action = interaction.data.options?.[0]?.name;
+          if (ACCOUNT_PROFILE_ACTIONS.includes(action)) assertProfileGuild(interaction, env);
+          if (PROFILE_EDIT_ACTIONS.includes(action)) assertMonitorAdmin(interaction, env);
+        }
         if (["summary", "lpgraph", "9-5"].includes(interaction.data.name)) assertRecapGuild(interaction, env);
         // Read preferences before acknowledging so a private default can never
         // accidentally be posted publicly. Storage failure is fail-closed.

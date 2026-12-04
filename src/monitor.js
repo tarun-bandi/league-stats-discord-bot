@@ -8,6 +8,7 @@ import { riotKeyFingerprint } from "./riot-key.js";
 import { reportCredentialHealth, confirmCredentialFailure } from "./health.js";
 import { rememberWorkdayGame } from "./workday.js";
 import { RiotRateLimitError } from "./errors.js";
+import { accountLabel, escapeProfileText, playerNameFor, validatePlayerProfiles } from "./player-profiles.js";
 import { readMonitorDelivery, prepareMonitorDelivery, saveMonitorDelivery, clearMonitorDelivery, monitorDeliveryStatus, renewMonitorDeliveryLease, monitorDeliveryNonce } from "./monitor-delivery.js";
 
 const STATE_KEY = "league-game-monitor";
@@ -86,6 +87,7 @@ export function validateMonitorState(state) {
     if (tracker.monitor_paused !== undefined && typeof tracker.monitor_paused !== "boolean") throw new Error("Invalid tracker pause flag");
   }
   if (entries.filter(({ tracker }) => !tracker.removed_at && !tracker.monitor_paused).length > 10) throw new Error("At most 10 accounts may be actively tracked");
+  validatePlayerProfiles(state, entries.map(({ tracker }) => tracker));
   return state;
 }
 
@@ -565,12 +567,13 @@ function addLiveUpdate(tracker, game) {
   return game;
 }
 
-function renderGame(riotId, record) {
+function renderGame(riotId, record, playerName) {
+  const label = escapeProfileText(accountLabel(riotId, playerName));
   if (record.kind === "demotion") {
-    return `**${riotId} — Demoted**\n${record.queue}\n${rankLabel(record.from_rank)} → **${rankLabel(record.to_rank)}**\nDetected: ${formatEasternDate(record.detected_at)}`;
+    return `**${label} — Demoted**\n${record.queue}\n${rankLabel(record.from_rank)} → **${rankLabel(record.to_rank)}**\nDetected: ${formatEasternDate(record.detected_at)}`;
   }
   const lines = [
-    `**${riotId}**`,
+    `**${label}**`,
     `${record.champion} • ${record.queue}`,
     `Started: ${formatEasternDate(record.start_time)}`,
     `Detected: ${formatEasternDate(record.detected_at)}`,
@@ -585,10 +588,10 @@ function renderGame(riotId, record) {
 }
 
 export function monitorPayload(items) {
-  const embeds = items.map(({ riotId, record }) => brandedEmbed({
+  const embeds = items.map(({ riotId, record, playerName }) => brandedEmbed({
     color: record.kind === "demotion" || record.result === "LOSS" ? 0xe05d6f : record.result === "WIN" ? 0x2ecc71 : 0x5383e8,
     title: record.kind === "demotion" ? "Rank update" : "League Game Monitor",
-    description: renderGame(riotId, record),
+    description: renderGame(riotId, record, playerName),
     ...(record.champion_icon_url ? { thumbnail: { url: record.champion_icon_url } } : {}),
   }));
   const totalLength = embeds.reduce((sum, embed) => sum + embed.title.length + embed.description.length + embed.author.name.length + embed.footer.text.length, 0);
@@ -729,7 +732,7 @@ function recordsForMessage(state, messageId) {
   for (const { tracker } of trackerEntries(state)) {
     for (const record of [...Object.values(tracker.reported_games), ...Object.values(tracker.reported_rank_changes ?? {})]) {
       if (String(record.discord_message_id ?? "") === String(messageId)) {
-        records.push({ riotId: tracker.summoner.riot_id, record });
+        records.push({ riotId: tracker.summoner.riot_id, playerName: playerNameFor(state, tracker), record });
       }
     }
   }
@@ -838,7 +841,11 @@ export async function commitMonitorChanges(
 ) {
   // Validate everything and do repeatable edits before the non-repeatable POST.
   const items = deliveryItems(state, newAlerts);
-  if (newAlerts.length) monitorPayload(newAlerts);
+  // Display names never enter the delivery identity or dedupe receipt. Resolve
+  // them from the stable tracker for both new alerts and grouped edits.
+  const trackers = new Map(trackerEntries(state).map(({ stateKey, tracker }) => [stateKey, tracker]));
+  const labelledAlerts = newAlerts.map((alert, index) => ({ ...alert, playerName: playerNameFor(state, trackers.get(items[index].stateKey)) }));
+  if (newAlerts.length) monitorPayload(labelledAlerts);
   const patches = [...patchTargets.values()].map((target) => {
     const records = recordsForMessage(state, target.messageId);
     monitorPayload(records);
@@ -862,7 +869,7 @@ export async function commitMonitorChanges(
       channelId, attemptedAt: detectionIso, items };
     await prepareMonitorDelivery(env.MONITOR_DB, owner, delivery);
     let messageId;
-    try { messageId = await postDiscordBot(env, newAlerts, fetchImpl, delivery.nonce); }
+    try { messageId = await postDiscordBot(env, labelledAlerts, fetchImpl, delivery.nonce); }
     catch (error) {
       // Only explicit rejections are safe to retry. Timeouts, 5xx, malformed
       // success responses, or a crash leave the non-expiring attempt marker.
