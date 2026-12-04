@@ -47,6 +47,7 @@ const modeOption = {
 
 const privateOption = { name: "private", description: "Show the response only to you", type: 5, required: false };
 const requiredSummoner = { ...riotIdOption, required: true };
+const playerNameOption = { name: "name", description: "Player display name (shared across main and smurf accounts)", type: 3, min_length: 1, max_length: 32, autocomplete: true };
 const trackerCommand = (name, description) => ({ name, description, type: 1, options: [requiredSummoner] });
 
 const daysOption = { name: "days", description: "Rolling period: 1–30 days (default 7)", type: 4, min_value: 1, max_value: 30 };
@@ -151,7 +152,7 @@ export const COMMANDS = [
     dm_permission: false, options: [riotIdOption, privateOption],
   },
   {
-    name: "profile", type: 1, description: "Save your personal LeagueStats defaults", dm_permission: false,
+    name: "profile", type: 1, description: "Group player accounts or save your personal defaults", dm_permission: false,
     options: [
       { name: "set", description: "Save or update your defaults in this server", type: 1, options: [
         riotIdOption, regionOption, modeOption, privateOption,
@@ -159,6 +160,13 @@ export const COMMANDS = [
       ] },
       { name: "show", description: "Show your saved defaults privately", type: 1 },
       { name: "clear", description: "Clear your saved defaults in this server", type: 1 },
+      { name: "link", description: "Admin: link a tracked account to a player name; creates the profile if needed", type: 1,
+        options: [{ ...playerNameOption, required: true }, requiredSummoner] },
+      { name: "unlink", description: "Admin: remove a player name from an account without stopping tracking", type: 1, options: [requiredSummoner] },
+      { name: "rename", description: "Admin: rename a player profile across all linked accounts", type: 1,
+        options: [{ ...playerNameOption, required: true }, { name: "to", description: "New player display name", type: 3, required: true, min_length: 1, max_length: 32 }] },
+      { name: "accounts", description: "Privately list tracked accounts and their player names", type: 1,
+        options: [playerNameOption, { name: "page", description: "Accounts page (default 1)", type: 4, min_value: 1 }] },
     ],
   },
   {

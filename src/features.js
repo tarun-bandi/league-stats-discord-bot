@@ -6,6 +6,8 @@ import { brandedEmbed } from "./branding.js";
 import { readState, trackerEntries } from "./monitor.js";
 import { buildStatsResponse, buildRecentResponse, loadMoreMatches, aggregateMatches, parseRiotId, UserFacingError } from "./index.js";
 import { rankScore } from "./ranks.js";
+import { ACCOUNT_PROFILE_ACTIONS } from "./player-profiles.js";
+import { accountProfileCommand } from "./profile-accounts.js";
 
 const VIEW_TTL = 60 * 60_000;
 export const MAX_HISTORY = 300;
@@ -21,6 +23,7 @@ export function validateTimezone(timezone) {
 
 export async function profileCommand(interaction, env) {
   const action = interaction.data.options?.[0]?.name;
+  if (ACCOUNT_PROFILE_ACTIONS.includes(action)) return featureMessage(await accountProfileCommand(interaction, env));
   if (action === "clear") {
     await clearProfile(interaction, env);
     return featureMessage("Your saved defaults for this server have been cleared.");

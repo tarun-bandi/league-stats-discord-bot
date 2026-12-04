@@ -5,6 +5,7 @@ import { easternParts, shiftDate, workdayWindow, workdayCount, WORKDAY_ZONE } fr
 import { optionsObject } from "./preferences.js";
 import { UserFacingError } from "./errors.js";
 import { retryAt } from "./data-cache.js";
+import { accountLabel, playerNameFor } from "./player-profiles.js";
 
 const JOB_KEY = "nine-to-five:schedule";
 const dayKey = (date) => `nine-to-five:day:${date}`;
@@ -18,7 +19,7 @@ export function workdayRows(state, date, now, savedRoster = []) {
     const paused = Boolean(tracker.monitor_paused || tracker.removed_at);
     const checked = Date.parse(tracker.last_check_at ?? state.last_check_at ?? "");
     return {
-      stateKey, riotId: tracker.summoner.riot_id, count,
+      stateKey, riotId: tracker.summoner.riot_id, playerName: playerNameFor(state, tracker), count,
       partial: paused || enrolled > start,
       delayed: tracker.observation_deferred?.some((item) => ["account", "completed", "live"].includes(item.stage)) || !Number.isFinite(checked) || checked < Math.min(now, end) - 10 * 60_000,
       include: savedRoster.includes(stateKey) || count > 0 || (!paused && (!Number.isFinite(enrolled) || enrolled < end)),
@@ -30,7 +31,7 @@ export function workdayPayload(rows, date, now) {
   const { start, end } = workdayWindow(date);
   const label = now < start ? "Window has not started" : now < end ? "So far today" : "Daily report";
   const total = rows.reduce((sum, row) => sum + row.count, 0);
-  const lines = rows.slice(0, 25).map((row) => `**${escape(row.riotId)}** — **${row.count}** ${row.count === 1 ? "game" : "games"}${row.partial ? " · partial tracking" : ""}`);
+  const lines = rows.slice(0, 25).map((row) => `**${escape(accountLabel(row.riotId, row.playerName))}** — **${row.count}** ${row.count === 1 ? "game" : "games"}${row.partial ? " · partial tracking" : ""}`);
   if (rows.length > 25) lines.push(`Plus ${rows.length - 25} other past trackers; included in the total.`);
   const notes = [
     "Counts games **starting at 9:00 AM through 4:59:59 PM** in America/New_York. All modes; live games count once.",

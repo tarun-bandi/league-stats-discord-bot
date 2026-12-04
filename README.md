@@ -323,6 +323,49 @@ existing duplicate Discord messages or modify the paused legacy webhook monitor.
 completion and demotion alerts. `Live + completed` restores the original policy.
 The slash commands can query other regions/accounts without enrolling them.
 
+## Player profiles: mains and smurfs
+
+Group already-tracked NA accounts under a shared player display name:
+
+```text
+/profile link name:Alex summoner:MainAccount#NA1
+/profile link name:Alex summoner:SmurfAccount#NA1
+/profile accounts name:Alex
+/profile rename name:Alex to:Alex S
+/profile unlink summoner:SmurfAccount#NA1
+```
+
+Replace the example Riot IDs with accounts in `/track list`. For a new account,
+run `/track add summoner:SmurfAccount#NA1` first; linking alone never enrolls an
+account, changes its cutoff, or replays old games. One profile can have many
+accounts; an account can belong to only one profile. Linking creates a profile
+when needed and reuses names case-insensitively. Unlink before moving an account
+to a different person. Renaming to another existing profile is rejected, not merged.
+
+Manage Server or Administrator permission is required to link, unlink or rename.
+These operations are limited to the configured tracking server and all replies
+are private. `/profile accounts` is available to its members; omit `name` to list
+everyone, including unassigned, paused and archived accounts. Use `page:2` etc.
+for more than ten saved accounts. Empty profiles are retained so names can be reused.
+Names allow 1–32 characters: letters, numbers, spaces, periods, apostrophes,
+underscores and hyphens. Use a nickname people agree to share in the server,
+not private identifying information; these are admin-supplied labels, not verified ownership.
+
+New alerts and subsequent completion edits display **Alex — MainAccount#NA1**.
+The tracking list, daily 9–5 report and weekly summary also show these labels.
+Type either a player name or a Riot ID in account autocomplete; each suggestion
+still selects one exact Riot ID. Labels are not exposed by public health/status
+endpoints or autocomplete in another server. Existing messages are not mass-edited.
+Stats, match deduplication, LP and report counts remain **per account**, not combined
+across a person's smurfs. Linking does not alter `/profile set/show/clear` defaults.
+
+Profiles are stored additively in the existing D1 state as `player_profiles`
+(stable profile IDs to names) and each tracker's `player_profile_id`. No migration
+or new secret is needed. Riot ID renames, pauses and archives retain the link.
+Writes share the monitor lease and fail without changing state if the monitor is
+busy. Deploy the Worker and let its existing command-schema sync register the new
+subcommands (or use `pnpm register:commands`); Discord clients may need a refresh.
+
 ## Personal defaults and interactive cards
 
 Use `/profile set` to save your summoner, region, mode, private-response preference
