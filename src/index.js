@@ -29,6 +29,7 @@ import { nineToFiveCommand, nineToFiveStatus, runNineToFive } from "./nine-to-fi
 import { ACCOUNT_PROFILE_ACTIONS, PROFILE_EDIT_ACTIONS, accountLabel, escapeProfileText, normalizePlayerName, playerNameFor } from "./player-profiles.js";
 import { assertProfileGuild } from "./profile-accounts.js";
 import { lookupAccountLabel } from "./profile-display.js";
+import { assertTftAvailable, tftCommand } from "./tft.js";
 
 const DISCORD_API = "https://discord.com/api/v10";
 const MAX_STATS_MATCHES = 30;
@@ -733,6 +734,11 @@ function helpResponse() {
             inline: false,
           },
           {
+            name: "Teamfight Tactics",
+            value: "`/tft leaderboard` — current NA TFT ranks for the tracked roster. Choose Ranked or Double Up. Separate from League.",
+            inline: false,
+          },
+          {
             name: "Player profiles (mains and smurfs)",
             value: "`/profile link name:Alex summoner:MainAccount#NA1` — admin: label a tracked account; repeat for each smurf.\n`/profile accounts` — privately browse accounts by name.\n`/profile rename` and `/profile unlink` — admin: manage names without changing tracking. The leaderboard combines linked accounts; individual stats and personal defaults stay separate.",
             inline: false,
@@ -776,6 +782,9 @@ async function runDeferredCommand(interaction, env, context) {
       case "compare":
       case "leaderboard":
         payload = await createSocial(interaction, env, context?.exports?.LeaderboardPlayer);
+        break;
+      case "tft":
+        payload = await tftCommand(interaction, env);
         break;
       case "live":
         payload = await buildLiveResponse(interaction, env);
@@ -882,6 +891,7 @@ export default {
         configured: {
           discord: Boolean(env.DISCORD_PUBLIC_KEY),
           riot: Boolean(env.RIOT_API_KEY),
+          tft: Boolean(env.RIOT_TFT_API_KEY?.trim() && env.RIOT_TFT_API_KEY.trim() !== env.RIOT_API_KEY?.trim()),
           monitor: monitorConfiguration(env),
         },
         regions: REGION_CHOICES.map(([name, value]) => ({ name, value })),
@@ -942,6 +952,18 @@ export default {
 
     if (interaction.data?.name === "help") {
       return json({ type: 4, data: helpResponse() });
+    }
+
+    if (interaction.data?.name === "tft") {
+      try {
+        assertTftAvailable(interaction, env);
+        const defaults = await readProfile(interaction, env);
+        const ephemeral = Boolean(optionsObject(interaction).private ?? defaults.private);
+        context.waitUntil(runDeferredCommand(interaction, env, context));
+        return deferredMessage(ephemeral);
+      } catch (error) {
+        return immediateMessage(error instanceof UserFacingError ? error.message : "Your settings could not be loaded. Nothing was posted publicly; try again shortly.", { ephemeral: true });
+      }
     }
 
     if (["stats", "recent", "live", "session", "profile", "track", "compare", "leaderboard", "summary", "weekly", "lpgraph", "9-5"].includes(interaction.data?.name)) {

@@ -57,7 +57,19 @@ export const LEADERBOARD_METRICS = [
   ["Hours played", "hours"], ["Games played", "games"],
 ];
 
+export const TFT_QUEUES = {
+  solo: { label: "Ranked", queueType: "RANKED_TFT" },
+  double_up: { label: "Double Up", queueType: "RANKED_TFT_DOUBLE_UP" },
+};
+
 export const COMMANDS = [
+  { name: "tft", type: 1, description: "Teamfight Tactics standings, separate from League of Legends", dm_permission: false, options: [
+    { name: "leaderboard", type: 1, description: "Show official TFT ranks for the tracked NA roster", options: [
+      { name: "queue", description: "TFT queue (default Ranked)", type: 3,
+        choices: Object.entries(TFT_QUEUES).map(([value, { label: name }]) => ({ name, value })) },
+      privateOption,
+    ] },
+  ] },
   { name: "lpgraph", type: 1, description: "Graph a tracked player's observed rank and LP over 1–30 days", dm_permission: false, options: [
     riotIdOption, daysOption,
     { name: "queue", description: "Ranked queue (default both)", type: 3, choices: [{ name: "Both", value: "both" }, { name: "Solo/Duo", value: "solo" }, { name: "Flex", value: "flex" }] },

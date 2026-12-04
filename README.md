@@ -86,6 +86,28 @@ one appearance per account. OP.GG results stay separate because that fallback
 doesn't verify the stable Riot account ID. Capped samples and unavailable metrics
 are labeled. These commands do not enroll accounts or change monitor state.
 
+## Teamfight Tactics
+
+`/tft leaderboard` shows the tracked NA roster's **official TFT rank and LP**.
+Choose `queue:Double Up` for the Double Up ladder instead of standard Ranked.
+A linked person has one row, sorted by their highest-ranked account, with
+the other accounts and their ranks listed below. LP is never combined across
+accounts. The command honors `private:true` and your saved privacy default.
+
+TFT uses the same active roster and profile labels but does not change League
+standings, match history, alerts, or the 9–5 tracker. It only fetches ranks when
+requested and uses a short-lived TFT cache. Accounts whose data could not be
+loaded are shown separately from unranked accounts.
+
+Before using it in production, register or obtain a TFT-authorized key for
+this use case in the [Riot Developer Portal](https://developer.riotgames.com/docs/tft).
+[Riot requires a separate application and key per game](https://developer.riotgames.com/docs/faqs#using-multiple-applications);
+the League key cannot be reused. Store the authorized key as the encrypted
+Worker secret `RIOT_TFT_API_KEY` (for example, run
+`pnpm exec wrangler secret put RIOT_TFT_API_KEY` and enter it at the prompt).
+Do not commit the key or replace `RIOT_API_KEY`. Deploy the Worker and let its
+existing command sync register `/tft`. No database migration is required.
+
 ## Cache and rate-limit fallback
 
 Completed Riot matches are cached in D1 for seven days, using only the requested

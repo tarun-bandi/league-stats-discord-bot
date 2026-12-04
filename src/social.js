@@ -49,7 +49,7 @@ export function rankPlayers(players, metric, minimum) {
 const format = (metric, value) => value == null ? "N/A" : `${Number(value).toFixed(metric === "games" ? 0 : metric === "winRate" ? 1 : 2)}${metric === "winRate" ? "%" : metric === "hours" ? "h" : ""}`;
 const context = (view) => `Last ${view.query.days} days • ${view.query.mode ? queueName(view.query.mode) : "All modes"} • Through <t:${view.endTime}:f>`;
 
-const lineFields = (name, lines) => {
+export const lineFields = (name, lines) => {
   const fields = [];
   for (const line of lines) {
     let field = fields.at(-1);
