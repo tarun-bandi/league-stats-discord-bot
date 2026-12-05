@@ -89,6 +89,28 @@ test("transient errors back off durably without stopping other jobs or changing 
   assert.ok((await entries(db)).includes("Retry#NA1"));
 });
 
+test("Workers-compatible Riot requests encode spaced IDs and never follow redirects", async (t) => {
+  const state = stateFixture(), db = testDb(state), env = envFixture(db);
+  const network = rosterFetch(t, (url, init) => {
+    assert.equal(init.redirect, "manual");
+    assert.equal(url.hostname, "americas.api.riotgames.com");
+    if (url.pathname.endsWith("/Test%20Account/NA1")) {
+      return Response.json({ puuid: "spaced-id", gameName: "Test Account", tagLine: "NA1" });
+    }
+    if (url.pathname.endsWith("/Redirected/NA1")) return Response.redirect("https://example.invalid/", 302);
+    assert.ok(url.pathname.endsWith("/spaced-id/ids"));
+  });
+  await trackingCommand(add("Redirected#NA1", "2000"), env);
+  assert.equal((await drainTrackAdds(env)).status, "failed");
+  assert.deepEqual(await readState(db), state);
+  assert.equal(network.mock.callCount(), 1);
+  assert.match(await trackingCommand(list(), env), /Redirected#NA1 — not added: Riot returned an unexpected redirect/);
+  await trackingCommand(add("Test Account#NA1", "2001"), env);
+  assert.equal((await drainTrackAdds(env)).status, "succeeded");
+  assert.ok((await entries(db)).includes("Test Account#NA1"));
+  assert.equal(network.mock.callCount(), 3);
+});
+
 test("Riot rate-limit cooldown is honored and disabled monitor leaves queued work untouched", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);

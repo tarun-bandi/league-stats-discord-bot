@@ -21,8 +21,11 @@ async function riot(env, path, { accountLookup = false } = {}) {
   await checkRiotCooldown(env, path);
   let response;
   try {
-    response = await fetch(path, { headers: { "X-Riot-Token": env.RIOT_API_KEY }, redirect: "error", signal: AbortSignal.timeout(6_000) });
+    // This Worker's compatibility date doesn't support redirect: "error".
+    // Inspect redirects without following them or forwarding the Riot token.
+    response = await fetch(path, { headers: { "X-Riot-Token": env.RIOT_API_KEY }, redirect: "manual", signal: AbortSignal.timeout(6_000) });
   } catch { throw new EnrollmentRetry("Riot is temporarily unavailable."); }
+  if (response.status >= 300 && response.status < 400) throw new UserFacingError("Riot returned an unexpected redirect; tracking was not changed.");
   if (response.status === 429) throw await recordRiotCooldown(env, path, response.headers.get("Retry-After"));
   if ([401, 403].includes(response.status)) throw new EnrollmentRetry("The Riot credential is invalid or expired.");
   if (accountLookup && response.status === 404) throw new UserFacingError("Riot ID not found. Check the name and tag.");
